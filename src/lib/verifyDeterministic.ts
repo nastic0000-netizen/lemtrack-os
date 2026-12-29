@@ -1,0 +1,469 @@
+import type {
+  AICheckItem,
+  Campaign,
+  Channel,
+  Deliverable,
+  DeterministicCheck,
+  Sentiment,
+  Verdict,
+} from '../types';
+
+export interface DeterministicEvalOutput {
+  checks: DeterministicCheck[];
+  duplicate_hash_match: string | null;
+  duplicate_url_match: string | null;
+  is_late: boolean;
+  mandatory_failed: boolean;
+  optional_failed: boolean;
+}
+
+export interface LocalAIOutput {
+  ai_checklist: AICheckItem[];
+  sentiment: Sentiment;
+  brand_safety_flag: boolean;
+}
+
+const UNSAFE_PATTERNS = [
+  /\bscam\b/i,
+  /\bfake\b/i,
+  /\bbuy\s+this\s+trash\b/i,
+  /\bdrunk\s+driving\b/i,
+  /\bbetting\s+tips\b/i,
+  /\bcrypto\s+pump\b/i,
+  /\bpolitical\s+endorse/i,
+  /\bhate\b/i,
+  /\bviolence\b/i,
+  /\billegal\b/i,
+];
+
+const POSITIVE_WORDS = [
+  'love',
+  'amazing',
+  'fire',
+  'ready',
+  'vibe',
+  'vibes',
+  'energy',
+  'excited',
+  'iconic',
+  'best',
+  'refreshing',
+  'legendary',
+  'unforgettable',
+  'lit',
+  'pull up',
+  'massive',
+  'celebrate',
+  'win',
+  'great',
+  'shoutout',
+];
+
+const NEGATIVE_WORDS = [
+  'disappointed',
+  'worst',
+  'delayed',
+  'broken',
+  'scam',
+  'terrible',
+  'hate',
+  'bad',
+  'annoying',
+  'boring',
+  'waste',
+  'overpriced',
+  'poor',
+  'mess',
+];
+
+const CTA_PATTERN =
+  /(https?:\/\/\S+|utm_|link in bio|bio link|code[:\s]+[A-Z0-9-]+|tap|dm us|register|get tickets|buy tickets|grab yours|join us|share yours|check in|use code|rsvp|swipe up|visit)/i;
+
+const CODE_OR_BIO_PATTERN =
+  /(code[:\s]+[A-Z0-9-]+|link in bio|bio link|#[a-z0-9]+|#[a-z]{2,}\d+|ref[:\s]+[A-Z0-9-]+)/i;
+
+function normalizeText(value: string): string {
+  return value.toLowerCase().trim();
+}
+
+export function findDuplicateHash(
+  deliverable: Deliverable,
+  allDeliverables: Deliverable[]
+): string | null {
+  const hash = deliverable.proof_file_hash.trim();
+  if (!hash) return null;
+  const match = allDeliverables.find(
+    (other) => other.id !== deliverable.id && other.proof_file_hash.trim() === hash
+  );
+  return match ? match.id : null;
+}
+
+export function findDuplicateUrl(
+  deliverable: Deliverable,
+  allDeliverables: Deliverable[]
+): string | null {
+  const url = deliverable.post_url.trim().toLowerCase().replace(/\/+$/, '');
+  if (!url) return null;
+  const match = allDeliverables.find((other) => {
+    if (other.id === deliverable.id) return false;
+    const otherUrl = other.post_url.trim().toLowerCase().replace(/\/+$/, '');
+    return otherUrl.length > 0 && otherUrl === url;
+  });
+  return match ? match.id : null;
+}
+
+export function runDeterministicChecks(
+  deliverable: Deliverable,
+  campaign: Campaign,
+  allDeliverables: Deliverable[]
+): DeterministicEvalOutput {
+  const rules = campaign.channel_rules[deliverable.channel];
+  const combined = `${deliverable.caption}\n${deliverable.transcript_or_notes}\n${deliverable.post_url}`;
+  const combinedLower = normalizeText(combined);
+  const checks: DeterministicCheck[] = [];
+
+  const duplicateHashMatch = findDuplicateHash(deliverable, allDeliverables);
+  const duplicateUrlMatch = findDuplicateUrl(deliverable, allDeliverables);
+
+  const dueMs = new Date(campaign.ends_at).getTime();
+  const deliverableDueMs = new Date(deliverable.due_at).getTime();
+  const effectiveDueMs = Number.isFinite(deliverableDueMs) ? deliverableDueMs : dueMs;
+  const submittedMs = deliverable.submitted_at ? new Date(deliverable.submitted_at).getTime() : NaN;
+  const hasSubmission = Number.isFinite(submittedMs);
+  const isLate = hasSubmission && submittedMs > effectiveDueMs;
+  const hoursDiff = hasSubmission ? Math.round((submittedMs - effectiveDueMs) / 3600000) : 0;
+
+  const checkMentions = () => {
+    if (rules.required_mentions.length === 0) return;
+    const missing = rules.required_mentions.filter(
+      (m) => !combinedLower.includes(normalizeText(m))
+    );
+    checks.push({
+      rule: 'Required @mentions',
+      passed: missing.length === 0,
+      severity: 'mandatory',
+      detail:
+        missing.length === 0
+          ? `All required mentions found: ${rules.required_mentions.join(', ')}`
+          : `Missing mention(s): ${missing.join(', ')}`,
+    });
+  };
+
+  const checkHashtags = () => {
+    if (rules.required_hashtags.length === 0) return;
+    const missing = rules.required_hashtags.filter(
+      (h) => !combinedLower.includes(normalizeText(h))
+    );
+    checks.push({
+      rule: 'Required #hashtags',
+      passed: missing.length === 0,
+      severity: 'mandatory',
+      detail:
+        missing.length === 0
+          ? `All required hashtags found: ${rules.required_hashtags.join(', ')}`
+          : `Missing hashtag(s): ${missing.join(', ')}`,
+    });
+  };
+
+  const checkDeadline = () => {
+    if (!hasSubmission) {
+      checks.push({
+        rule: 'Submission deadline',
+        passed: false,
+        severity: 'mandatory',
+        detail: 'No submission timestamp recorded (overdue / missing).',
+      });
+      return;
+    }
+    checks.push({
+      rule: 'Submission deadline',
+      passed: !isLate,
+      severity: 'optional',
+      detail: !isLate
+        ? `Submitted on time (${Math.abs(hoursDiff)}h before/at deadline)`
+        : `Submitted ${hoursDiff}h past deadline window`,
+    });
+  };
+
+  const checkDuplicateHash = () => {
+    const hasHash = deliverable.proof_file_hash.trim().length > 0;
+    if (!hasHash && rules.requires_screenshot) {
+      checks.push({
+        rule: 'Proof screenshot uploaded',
+        passed: false,
+        severity: 'mandatory',
+        detail: 'Required proof image/hash is missing.',
+      });
+      return;
+    }
+    if (hasHash) {
+      checks.push({
+        rule: 'Unique SHA-256 proof hash',
+        passed: !duplicateHashMatch,
+        severity: 'mandatory',
+        detail: duplicateHashMatch
+          ? `DUPLICATE hash collides with deliverable ${duplicateHashMatch}`
+          : `Unique SHA-256 verified (${deliverable.proof_file_hash.slice(0, 12)}…)`,
+      });
+    }
+  };
+
+  const checkDuplicateUrl = () => {
+    if (!deliverable.post_url.trim()) return;
+    checks.push({
+      rule: 'Unique post URL',
+      passed: !duplicateUrlMatch,
+      severity: 'mandatory',
+      detail: duplicateUrlMatch
+        ? `DUPLICATE URL matches deliverable ${duplicateUrlMatch}`
+        : 'No duplicate post URL detected across campaigns',
+    });
+  };
+
+  const checkChannelSpecifics = (channel: Channel) => {
+    switch (channel) {
+      case 'instagram_reel':
+      case 'x': {
+        checkMentions();
+        checkHashtags();
+        if (rules.requires_link_or_code) {
+          const hasLink = /(https?:\/\/\S+|utm_|link in bio|code[:\s]+[A-Z0-9-]+)/i.test(combined);
+          checks.push({
+            rule: 'Tracking link / CTA code',
+            passed: hasLink,
+            severity: 'optional',
+            detail: hasLink
+              ? 'Tracking link or promo CTA detected'
+              : 'Optional link/UTM/code not found in caption',
+          });
+        }
+        checkDuplicateUrl();
+        checkDuplicateHash();
+        checkDeadline();
+        break;
+      }
+      case 'tiktok': {
+        // Never fail TikTok for missing clickable UTM links — accept promo/bio codes
+        checkMentions();
+        checkHashtags();
+        const hasCodeOrBio = CODE_OR_BIO_PATTERN.test(combined);
+        checks.push({
+          rule: 'TikTok promo / bio code mention',
+          passed: hasCodeOrBio,
+          severity: 'optional',
+          detail: hasCodeOrBio
+            ? 'Bio link / promo code reference found (clickable UTM waived for TikTok)'
+            : 'No promo/bio code cue detected (clickable UTM not required on TikTok)',
+        });
+        checkDuplicateUrl();
+        checkDuplicateHash();
+        checkDeadline();
+        break;
+      }
+      case 'instagram_story':
+      case 'whatsapp_status': {
+        checkDuplicateHash();
+        checkDeadline();
+        checkMentions();
+        break;
+      }
+      case 'campus_activation': {
+        const hasCheckIn = Boolean(deliverable.check_in_at && deliverable.check_in_at.trim());
+        checks.push({
+          rule: 'On-site check-in timestamp',
+          passed: hasCheckIn,
+          severity: 'mandatory',
+          detail: hasCheckIn
+            ? `Checked in at ${new Date(deliverable.check_in_at!).toLocaleString()}`
+            : 'Missing campus activation check-in timestamp',
+        });
+        const hasCode = Boolean(deliverable.campus_code && deliverable.campus_code.trim());
+        checks.push({
+          rule: 'Campus verification code',
+          passed: hasCode,
+          severity: 'mandatory',
+          detail: hasCode
+            ? `Campus code verified: ${deliverable.campus_code}`
+            : 'Missing campus activation code',
+        });
+        const hasNotes = deliverable.transcript_or_notes.trim().length >= 15;
+        checks.push({
+          rule: 'Activation field notes',
+          passed: hasNotes,
+          severity: 'optional',
+          detail: hasNotes
+            ? 'Field summary notes logged'
+            : 'Field notes are brief or incomplete (< 15 chars)',
+        });
+        checkDuplicateHash();
+        checkDeadline();
+        break;
+      }
+    }
+  };
+
+  checkChannelSpecifics(deliverable.channel);
+
+  const mandatoryFailed = checks.some((c) => c.severity === 'mandatory' && !c.passed);
+  const optionalFailed = checks.some((c) => c.severity === 'optional' && !c.passed);
+
+  return {
+    checks,
+    duplicate_hash_match: duplicateHashMatch,
+    duplicate_url_match: duplicateUrlMatch,
+    is_late: isLate,
+    mandatory_failed: mandatoryFailed,
+    optional_failed: optionalFailed,
+  };
+}
+
+function extractBestSentence(text: string, keywords: string[]): string {
+  const sentences = text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length === 0) return 'No caption or notes text submitted.';
+  const lowerKeys = keywords.map((k) => k.toLowerCase()).filter((k) => k.length > 2);
+  const match = sentences.find((s) =>
+    lowerKeys.some((k) => s.toLowerCase().includes(k))
+  );
+  const chosen = match ?? sentences[0];
+  return chosen.length > 140 ? `${chosen.slice(0, 137)}…` : chosen;
+}
+
+export function runLocalAIFallback(
+  deliverable: Deliverable,
+  campaign: Campaign
+): LocalAIOutput {
+  const text = `${deliverable.caption} ${deliverable.transcript_or_notes}`.trim();
+  const textLower = text.toLowerCase();
+
+  // Extract meaningful words from campaign key_message
+  const stopWords = new Set([
+    'the',
+    'and',
+    'for',
+    'with',
+    'that',
+    'this',
+    'from',
+    'your',
+    'into',
+    'over',
+    'across',
+    'have',
+    'make',
+    'every',
+  ]);
+  const keyTokens = campaign.key_message
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 4 && !stopWords.has(w));
+
+  const matchedTokens = keyTokens.filter((t) => textLower.includes(t));
+  const briefAligned = matchedTokens.length >= Math.min(2, Math.max(1, keyTokens.length));
+
+  const ctaMatch = text.match(CTA_PATTERN);
+  const ctaPresent = Boolean(ctaMatch);
+
+  const unsafeMatch = UNSAFE_PATTERNS.find((re) => re.test(text));
+  const brandSafe = !unsafeMatch;
+
+  // Sentiment scoring
+  let posHits = 0;
+  let negHits = 0;
+  for (const w of POSITIVE_WORDS) {
+    if (textLower.includes(w)) posHits += 1;
+  }
+  for (const w of NEGATIVE_WORDS) {
+    if (textLower.includes(w)) negHits += 1;
+  }
+  let sentiment: Sentiment = 'neutral';
+  if (!brandSafe || negHits > posHits) sentiment = 'negative';
+  else if (posHits > negHits && posHits >= 1) sentiment = 'positive';
+
+  const briefQuote = briefAligned
+    ? extractBestSentence(text, matchedTokens)
+    : `No clear match to campaign message keywords (${keyTokens.slice(0, 4).join(', ')}).`;
+
+  const ctaQuote = ctaPresent
+    ? extractBestSentence(text, [ctaMatch![0]])
+    : 'No explicit call-to-action, link, or promo code found in submission text.';
+
+  const safeQuote = brandSafe
+    ? text.length > 0
+      ? 'No prohibited, defamatory, or high-risk phrasing detected in text.'
+      : 'Empty text payload — awaiting proof review.'
+    : `Flagged phrase matched safety rule: "${unsafeMatch?.source ?? 'restricted term'}".`;
+
+  const ai_checklist: AICheckItem[] = [
+    {
+      criterion: 'brief_aligned',
+      passed: briefAligned,
+      evidence_quote: briefQuote,
+    },
+    {
+      criterion: 'cta_present',
+      passed: ctaPresent,
+      evidence_quote: ctaQuote,
+    },
+    {
+      criterion: 'brand_safe',
+      passed: brandSafe,
+      evidence_quote: safeQuote,
+    },
+  ];
+
+  return {
+    ai_checklist,
+    sentiment,
+    brand_safety_flag: !brandSafe,
+  };
+}
+
+/**
+ * Deterministic verdict mapping: NEVER lets the LLM arbitrarily decide status.
+ * - Missing mandatory tag/proof, duplicate SHA-256/URL, or brand safety flag => MISSING_OR_FLAGGED
+ * - Late submission or failed optional CTA => NEEDS_REVIEW
+ * - All checks passed => VERIFIED
+ */
+export function computeDeterministicVerdict(
+  det: DeterministicEvalOutput,
+  aiChecklist: AICheckItem[],
+  brandSafetyFlag: boolean
+): Verdict {
+  if (
+    det.mandatory_failed ||
+    det.duplicate_hash_match !== null ||
+    det.duplicate_url_match !== null ||
+    brandSafetyFlag
+  ) {
+    return 'MISSING_OR_FLAGGED';
+  }
+
+  const ctaItem = aiChecklist.find((c) => c.criterion === 'cta_present');
+  const briefItem = aiChecklist.find((c) => c.criterion === 'brief_aligned');
+  const optionalAiFailed =
+    (ctaItem && !ctaItem.passed) || (briefItem && !briefItem.passed);
+
+  if (det.is_late || det.optional_failed || optionalAiFailed) {
+    return 'NEEDS_REVIEW';
+  }
+
+  return 'VERIFIED';
+}
+
+export async function computeFileSha256(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  const hashArray = Array.from(new Uint8Array(digest));
+  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function computeTextSha256(text: string): Promise<string> {
+  const enc = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest('SHA-256', enc);
+  const hashArray = Array.from(new Uint8Array(digest));
+  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+}
