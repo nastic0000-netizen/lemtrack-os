@@ -32,6 +32,7 @@ import {
   clearLocalSandbox,
   deleteCampaignCloud,
   fetchAgencyDataset,
+  linkDeliverableToRepCloud,
   loadLocalDataset,
   persistVerificationResultCloud,
   resetLocalDemo,
@@ -344,6 +345,65 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
     setResultsById((prev) => ({ ...prev, ...updates }));
   };
 
+  const handleLinkRep = async (
+    deliverableId: string,
+    targetCreatorId: string,
+    promoteToRoster = false
+  ) => {
+    const deliverable = deliverables.find((d) => d.id === deliverableId);
+    const targetCreator = creators.find((c) => c.id === targetCreatorId);
+    if (!deliverable || !targetCreator) return;
+
+    const nowIso = new Date().toISOString();
+    const entry: AuditLogEntry = {
+      id: `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      actor: IS_LIVE_CLOUD ? 'Authenticated Reviewer' : 'Account Reviewer (Local Session)',
+      action: promoteToRoster ? 'ADDED_TO_ROSTER' : 'LINKED_TO_REP',
+      reason: promoteToRoster
+        ? `Promoted ${targetCreator.name} (${targetCreator.handle}) to official Campus Rep roster.`
+        : `Linked submission ${deliverableId} to official roster rep ${targetCreator.name} (${targetCreator.handle}).`,
+      timestamp: nowIso,
+    };
+
+    await linkDeliverableToRepCloud(
+      deliverableId,
+      targetCreator.id,
+      entry,
+      promoteToRoster ? targetCreator : undefined
+    );
+
+    if (promoteToRoster) {
+      setCreators((prev) =>
+        prev.map((c) => (c.id === targetCreator.id ? { ...c, is_roster: true } : c))
+      );
+    }
+
+    setDeliverables((prev) =>
+      prev.map((d) =>
+        d.id === deliverableId
+          ? {
+              ...d,
+              creator_id: targetCreator.id,
+              submitted_name: targetCreator.name,
+              submitted_handle: targetCreator.handle,
+            }
+          : d
+      )
+    );
+
+    setResultsById((prev) => {
+      const current = prev[deliverableId];
+      if (!current) return prev;
+      return {
+        ...prev,
+        [deliverableId]: {
+          ...current,
+          audit_log: [entry, ...current.audit_log],
+        },
+      };
+    });
+  };
+
   const handleSignOut = async () => {
     if (supabase) await supabase.auth.signOut();
     setSignedIn(false);
@@ -439,7 +499,7 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
         </nav>
 
         <div className="border-t border-[#1F2D3A] p-4 space-y-2">
-          <p className="text-[11px] font-medium text-slate-400">LemTrack OS v2.0</p>
+          <p className="text-[11px] font-medium text-slate-400">LemTrack OS v2.1</p>
           <p className="text-[10px] text-slate-500">
             Execution · Hybrid Proof Checks · Audit Trail · Sponsor ROI
           </p>
@@ -602,7 +662,10 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
             <>
               {route === 'overview' && (
                 <Overview
+                  campaigns={filteredCampaigns}
+                  creators={creators}
                   deliverables={filteredDeliverables}
+                  allDeliverables={deliverables}
                   creatorsById={creatorsById}
                   resultsById={resultsById}
                   onJumpToFlagged={() => navigate('queue', 'MISSING_OR_FLAGGED')}
@@ -612,6 +675,8 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
               {route === 'campaigns' && (
                 <CampaignsManager
                   campaigns={campaigns}
+                  creators={creators}
+                  deliverables={deliverables}
                   onSaveCampaign={handleSaveCampaign}
                   onDeleteCampaign={handleDeleteCampaign}
                   onNavigatePath={onNavigatePath}
@@ -622,6 +687,7 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
                   key={queueInitialFilter}
                   deliverables={filteredDeliverables}
                   allDeliverables={deliverables}
+                  creators={creators}
                   creatorsById={creatorsById}
                   campaignsById={campaignsById}
                   resultsById={resultsById}
@@ -671,7 +737,9 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
         deliverable={selectedDeliverable}
         campaign={selectedDeliverable ? campaignsById[selectedDeliverable.campaign_id] : undefined}
         creator={selectedDeliverable ? creatorsById[selectedDeliverable.creator_id] : undefined}
+        creators={creators}
         result={selectedDeliverable ? resultsById[selectedDeliverable.id] : undefined}
+        resultsById={resultsById}
         allDeliverables={deliverables}
         onClose={() => setSelectedDeliverableId(null)}
         onPrev={goPrevDeliverable}
@@ -682,6 +750,7 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
         onManualAction={(id, nextVerdict, label, reason) =>
           void handleManualAction(id, nextVerdict, label, reason)
         }
+        onLinkRep={handleLinkRep}
       />
     </div>
   );

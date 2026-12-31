@@ -13,13 +13,17 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { Campaign, Market, SubBrand } from '../types';
+import type { Campaign, CreatorRep, Deliverable, Market, SubBrand } from '../types';
 import { buildDefaultChannelRules } from '../data/seed';
 import { formatShortDate } from '../lib/format';
 import { generateShareToken, slugify } from '../lib/imageUtils';
+import { isOfficialRosterRep } from '../lib/identity';
+import { CampusCoveragePanel } from './CampusCoveragePanel';
 
 interface CampaignsManagerProps {
   campaigns: Campaign[];
+  creators: CreatorRep[];
+  deliverables: Deliverable[];
   onSaveCampaign: (campaign: Campaign) => Promise<void>;
   onDeleteCampaign: (campaignId: string) => Promise<void>;
   onNavigatePath: (path: string) => void;
@@ -29,6 +33,8 @@ const ALL_MARKETS: Market[] = ['GH', 'NG', 'LR', 'ZA'];
 
 export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
   campaigns,
+  creators,
+  deliverables,
   onSaveCampaign,
   onDeleteCampaign,
   onNavigatePath,
@@ -50,7 +56,10 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
   const [mentionsText, setMentionsText] = useState('');
   const [hashtagsText, setHashtagsText] = useState('');
   const [endsAt, setEndsAt] = useState('');
+  const [assignedIds, setAssignedIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+
+  const officialRoster = creators.filter((c) => isOfficialRosterRep(c));
 
   const showToast = (message: string) => {
     setToast(message);
@@ -85,6 +94,7 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
     setKeyMessage('');
     setMentionsText('');
     setHashtagsText('');
+    setAssignedIds([]);
     setEndsAt(new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
     setIsCreating(true);
   };
@@ -99,8 +109,15 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
     setKeyMessage(c.key_message);
     setMentionsText(c.channel_rules.instagram_reel.required_mentions.join(', '));
     setHashtagsText(c.channel_rules.instagram_reel.required_hashtags.join(', '));
+    setAssignedIds(c.assigned_creator_ids ?? []);
     setEndsAt(c.ends_at.slice(0, 10));
     setIsCreating(true);
+  };
+
+  const toggleAssignedRep = (id: string) => {
+    setAssignedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
   };
 
   const toggleMarket = (m: Market) => {
@@ -142,6 +159,7 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
         ends_at: endsAt
           ? new Date(`${endsAt}T23:59:00Z`).toISOString()
           : new Date(Date.now() + 14 * 86400000).toISOString(),
+        assigned_creator_ids: assignedIds,
         channel_rules: buildDefaultChannelRules(mentions, hashtags),
       };
 
@@ -292,6 +310,16 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
                       </span>
                     ))}
                   </div>
+                </div>
+
+                {/* Campus Submission Coverage & Missing Handles */}
+                <div className="mt-4 border-t border-[#1F2D3A] pt-3.5">
+                  <CampusCoveragePanel
+                    campaign={c}
+                    creators={creators}
+                    deliverables={deliverables}
+                    onCopied={(msg) => showToast(msg)}
+                  />
                 </div>
 
                 {/* Public Portal Links + Quick Distribution Actions */}
@@ -595,6 +623,54 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
                     placeholder="#Campaign2027, #Campus"
                     className="mt-1 w-full rounded-lg border border-[#1F2D3A] bg-[#0B1117] px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
                   />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-medium text-slate-300">
+                    Assigned Roster Reps (optional — {assignedIds.length} selected)
+                  </label>
+                  {assignedIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setAssignedIds([])}
+                      className="text-[10px] text-slate-400 hover:text-white"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[10px] text-slate-500">
+                  Leave empty to measure coverage against all roster reps in the selected markets.
+                </p>
+                <div className="mt-2 max-h-36 overflow-y-auto rounded-lg border border-[#1F2D3A] bg-[#0B1117] p-2 space-y-1">
+                  {officialRoster.length === 0 ? (
+                    <p className="text-[11px] text-slate-500 p-1">No official roster reps yet.</p>
+                  ) : (
+                    officialRoster.map((rep) => (
+                      <label
+                        key={rep.id}
+                        className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-[#111A22]"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={assignedIds.includes(rep.id)}
+                            onChange={() => toggleAssignedRep(rep.id)}
+                            className="h-3.5 w-3.5 accent-emerald-500"
+                          />
+                          <span className="truncate text-slate-200">{rep.name}</span>
+                          <span className="truncate font-mono text-[10px] text-slate-400">
+                            {rep.handle}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-[10px] text-slate-500">
+                          {rep.campus !== 'N/A' ? rep.campus : rep.market}
+                        </span>
+                      </label>
+                    ))
+                  )}
                 </div>
               </div>
             </div>

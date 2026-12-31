@@ -6,8 +6,11 @@ import {
   MessageCircle,
   Music2,
   Twitter,
+  UserCheck,
+  UserMinus,
+  UserX,
 } from 'lucide-react';
-import type { Channel, Sentiment, Verdict } from '../types';
+import type { Channel, IdentityStatus, Sentiment, Verdict } from '../types';
 import { CHANNEL_LABELS, VERDICT_META } from '../lib/format';
 
 export const VerdictBadge: React.FC<{ verdict: Verdict; compact?: boolean }> = ({
@@ -63,6 +66,34 @@ export const ChannelPill: React.FC<{ channel: Channel }> = ({ channel }) => {
     <span className="inline-flex items-center gap-1.5 rounded-md border border-[#1F2D3A] bg-[#0B1117] px-2 py-0.5 text-[11px] font-medium text-slate-300 whitespace-nowrap">
       {renderIcon()}
       {CHANNEL_LABELS[channel]}
+    </span>
+  );
+};
+
+export const IdentityBadge: React.FC<{ status: IdentityStatus; compact?: boolean }> = ({
+  status,
+  compact = false,
+}) => {
+  if (status === 'roster_match') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 whitespace-nowrap">
+        <UserCheck className="h-2.5 w-2.5" />
+        {compact ? 'Roster' : 'Roster Match'}
+      </span>
+    );
+  }
+  if (status === 'handle_mismatch') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300 whitespace-nowrap">
+        <UserMinus className="h-2.5 w-2.5" />
+        {compact ? 'Mismatch' : 'Handle Mismatch'}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300 whitespace-nowrap">
+      <UserX className="h-2.5 w-2.5" />
+      {compact ? 'Unregistered' : 'Unregistered Handle'}
     </span>
   );
 };

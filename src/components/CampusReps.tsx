@@ -18,6 +18,7 @@ import type {
   VerificationResult,
 } from '../types';
 import { calcEngagementTotal, formatCompactNumber } from '../lib/format';
+import { isOfficialRosterRep } from '../lib/identity';
 
 interface CampusRepsProps {
   creators: CreatorRep[];
@@ -51,6 +52,7 @@ export const CampusReps: React.FC<CampusRepsProps> = ({
 
   const rows = useMemo(() => {
     return creators
+      .filter((c) => isOfficialRosterRep(c))
       .map((creator) => {
         const items = deliverables.filter((d) => d.creator_id === creator.id);
         const verified = items.filter((d) => resultsById[d.id]?.verdict === 'VERIFIED');
@@ -153,15 +155,25 @@ export const CampusReps: React.FC<CampusRepsProps> = ({
     reader.readAsText(file);
   };
 
+  const unregisteredCount = useMemo(
+    () => creators.filter((c) => !isOfficialRosterRep(c)).length,
+    [creators]
+  );
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold text-white">
-            Creator & Campus Rep Roster ({creators.length})
+            Official Creator &amp; Campus Rep Roster ({rows.length})
           </h2>
           <p className="text-xs text-slate-400">
             Add reps individually or bulk-import a campus cohort via CSV.
+            {unregisteredCount > 0 && (
+              <span className="ml-1 text-amber-300">
+                ({unregisteredCount} unregistered submitter{unregisteredCount === 1 ? '' : 's'} kept separate until linked in Verification Queue.)
+              </span>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

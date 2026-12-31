@@ -1,17 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
   Fingerprint,
+  Link2,
   Loader2,
+  MessageSquare,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  UserPlus,
   X,
   XCircle,
 } from 'lucide-react';
@@ -28,7 +32,12 @@ import {
   formatDateTime,
 } from '../lib/format';
 import { findDuplicateHash } from '../lib/verifyDeterministic';
-import { ChannelPill, SentimentPill, VerdictBadge } from './StatusBadges';
+import {
+  computeRepContextStats,
+  isOfficialRosterRep,
+  resolveRepIdentity,
+} from '../lib/identity';
+import { ChannelPill, IdentityBadge, SentimentPill, VerdictBadge } from './StatusBadges';
 
 export const PRESET_REASONS = [
   'Blurry / unreadable screenshot',
@@ -42,7 +51,9 @@ interface ReviewDrawerProps {
   deliverable: Deliverable | null;
   campaign: Campaign | undefined;
   creator: CreatorRep | undefined;
+  creators: CreatorRep[];
   result: VerificationResult | undefined;
+  resultsById: Record<string, VerificationResult>;
   allDeliverables: Deliverable[];
   onClose: () => void;
   onPrev?: () => void;
@@ -56,6 +67,11 @@ interface ReviewDrawerProps {
     actionLabel: string,
     reason: string
   ) => void;
+  onLinkRep: (
+    deliverableId: string,
+    targetCreatorId: string,
+    promoteToRoster?: boolean
+  ) => Promise<void>;
 }
 
 const CRITERION_LABELS: Record<'brief_aligned' | 'cta_present' | 'brand_safe', string> = {
@@ -68,7 +84,9 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
   deliverable,
   campaign,
   creator,
+  creators,
   result,
+  resultsById,
   allDeliverables,
   onClose,
   onPrev,
@@ -77,6 +95,7 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
   hasNext = false,
   onRerunCheck,
   onManualAction,
+  onLinkRep,
 }) => {
   const [rerunning, setRerunning] = useState(false);
   const [modalAction, setModalAction] = useState<{
@@ -86,6 +105,19 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
   } | null>(null);
   const [reason, setReason] = useState('');
   const [overrideTarget, setOverrideTarget] = useState<Verdict>('VERIFIED');
+  const [selectedRosterId, setSelectedRosterId] = useState('');
+  const [linking, setLinking] = useState(false);
+  const [waToast, setWaToast] = useState(false);
+
+  const officialRoster = creators.filter((c) => isOfficialRosterRep(c));
+  const identity = deliverable ? resolveRepIdentity(deliverable, creators) : null;
+
+  useEffect(() => {
+    if (!deliverable || !identity) return;
+    setSelectedRosterId(
+      identity.suggestedCreator?.id ?? officialRoster[0]?.id ?? ''
+    );
+  }, [deliverable?.id, identity?.suggestedCreator?.id]);
 
   useEffect(() => {
     if (!deliverable) return;
@@ -111,9 +143,68 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [deliverable, modalAction, hasNext, hasPrev, onNext, onPrev, onClose]);
 
-  if (!deliverable || !result) return null;
+  if (!deliverable || !result || !identity) return null;
 
   const duplicateHashOf = findDuplicateHash(deliverable, allDeliverables);
+  const repStats = computeRepContextStats(
+    identity.matchedCreator?.id ?? deliverable.creator_id,
+    campaign,
+    allDeliverables,
+    resultsById
+  );
+  const version = deliverable.version ?? 1;
+
+  const handleCopyWhatsAppReply = async () => {
+    const firstName = (identity.displaySubmittedName || 'there').split(' ')[0];
+    const campName = campaign?.name ?? 'the campaign';
+    const submitUrl = campaign
+      ? `${window.location.origin}/submit/${campaign.slug}`
+      : window.location.origin;
+
+    const latestFeedback =
+      result.audit_log.find((a) =>
+        ['REQUEST_REUPLOAD', 'BULK_REQUEST_REUPLOAD', 'MANUAL_OVERRIDE'].includes(a.action)
+      )?.reason ??
+      result.deterministic_checks.find((c) => !c.passed)?.detail ??
+      'Please verify your tags and screenshot proof.';
+
+    let message = '';
+    if (result.verdict === 'VERIFIED') {
+      message = `Hi ${firstName}, great work! Your proof for ${campName} (Receipt ${deliverable.id}) has been VERIFIED and approved. Thank you for delivering on brief!`;
+    } else if (result.verdict === 'NEEDS_REVIEW') {
+      message = `Hi ${firstName}, quick update on your proof for ${campName} (Receipt ${deliverable.id}): it is currently in REVIEW (${latestFeedback}). Track live status at ${submitUrl} using "Check My Submission".`;
+    } else {
+      message = `Hi ${firstName}, your proof for ${campName} (Receipt ${deliverable.id}) needs a quick fix: ${latestFeedback}. Please resubmit under the same receipt at ${submitUrl} using "Check My Submission".`;
+    }
+
+    try {
+      await navigator.clipboard.writeText(message);
+      setWaToast(true);
+      window.setTimeout(() => setWaToast(false), 2000);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
+
+  const handleLinkToExisting = async () => {
+    if (!selectedRosterId) return;
+    setLinking(true);
+    try {
+      await onLinkRep(deliverable.id, selectedRosterId, false);
+    } finally {
+      setLinking(false);
+    }
+  };
+
+  const handleAddToRoster = async () => {
+    if (!creator) return;
+    setLinking(true);
+    try {
+      await onLinkRep(deliverable.id, creator.id, true);
+    } finally {
+      setLinking(false);
+    }
+  };
 
   const handleRerun = async () => {
     setRerunning(true);
@@ -150,14 +241,21 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
               <span className="font-mono text-xs font-semibold text-sky-400">
                 {deliverable.id}
               </span>
+              {version > 1 && (
+                <span className="rounded border border-violet-500/35 bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-violet-300">
+                  RESUBMITTED (v{version})
+                </span>
+              )}
               <VerdictBadge verdict={result.verdict} />
+              <IdentityBadge status={identity.status} />
               <ChannelPill channel={deliverable.channel} />
               <SentimentPill sentiment={result.sentiment} />
             </div>
             <h2 className="mt-2 truncate text-lg font-bold text-white">
-              {creator?.name ?? 'Unknown Rep'}{' '}
+              {identity.displaySubmittedName}{' '}
               <span className="font-normal text-slate-400">
-                {creator?.handle} · {creator?.campus !== 'N/A' ? creator?.campus : creator?.market}
+                {identity.displaySubmittedHandle} ·{' '}
+                {creator?.campus !== 'N/A' ? creator?.campus : creator?.market}
               </span>
             </h2>
             <p className="text-xs text-slate-400">
@@ -194,6 +292,99 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
               <X className="h-4 w-4" />
             </button>
           </div>
+        </div>
+
+        {/* Rep Context Strip + Identity Resolution Bar */}
+        <div className="border-b border-[#1F2D3A] bg-[#0E151D] px-6 py-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Track Record:
+              </span>
+              <span className="font-mono text-[11px] text-slate-200">
+                <strong className="text-emerald-400">{repStats.verified}</strong> Verified ·{' '}
+                <strong className="text-amber-400">{repStats.needsReview}</strong> Needs Review ·{' '}
+                <strong className="text-rose-400">{repStats.flagged}</strong> Flagged
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded border border-[#1F2D3A] bg-[#111A22] px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                Campaign Progress: {repStats.campaignSubmitted}/{repStats.campaignAssigned}{' '}
+                {repStats.campaignProgressMode === 'assigned' ? 'assigned' : 'logged'}
+              </span>
+              {repStats.hasRepeatDuplicateFlag && (
+                <span className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
+                  <AlertTriangle className="h-3 w-3" />
+                  Repeat Duplicate Flag ({repStats.repeatFlagIds.join(', ')})
+                </span>
+              )}
+            </div>
+          </div>
+
+          {identity.status !== 'roster_match' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2">
+              <div className="text-xs text-amber-200">
+                {identity.status === 'handle_mismatch' && identity.suggestedCreator ? (
+                  <>
+                    <strong>Handle Mismatch:</strong> Name matches{' '}
+                    <span className="font-semibold text-white">
+                      {identity.suggestedCreator.name}
+                    </span>{' '}
+                    (official handle{' '}
+                    <code className="font-mono text-amber-100">
+                      {identity.suggestedCreator.handle}
+                    </code>
+                    ), submitted as{' '}
+                    <code className="font-mono text-amber-100">
+                      {identity.displaySubmittedHandle}
+                    </code>
+                    .
+                  </>
+                ) : (
+                  <>
+                    <strong>Unregistered Handle:</strong>{' '}
+                    <code className="font-mono text-amber-100">
+                      {identity.displaySubmittedHandle}
+                    </code>{' '}
+                    is not on the official roster.
+                  </>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  value={selectedRosterId}
+                  onChange={(e) => setSelectedRosterId(e.target.value)}
+                  className="rounded border border-[#1F2D3A] bg-[#0B1117] px-2 py-1 text-[11px] text-white"
+                >
+                  {officialRoster.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} ({r.handle})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={linking || !selectedRosterId}
+                  onClick={() => void handleLinkToExisting()}
+                  className="inline-flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                >
+                  <Link2 className="h-3 w-3" />
+                  1-Click Link
+                </button>
+                {identity.status === 'unregistered' && creator && creator.is_roster === false && (
+                  <button
+                    type="button"
+                    disabled={linking}
+                    onClick={() => void handleAddToRoster()}
+                    className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                  >
+                    <UserPlus className="h-3 w-3" />
+                    Add to Roster
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Scrollable Two-Column Side-by-Side Body */}
@@ -457,19 +648,33 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
         </div>
 
         {/* Sticky Footer Action Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#1F2D3A] bg-[#111A22] px-6 py-4">
-          <button
-            onClick={handleRerun}
-            disabled={rerunning}
-            className="inline-flex items-center gap-2 rounded-lg border border-[#1F2D3A] bg-[#0B1117] px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-sky-500/50 hover:text-white disabled:opacity-60"
-          >
-            {rerunning ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5 text-sky-400" />
-            )}
-            Re-run Hybrid Check
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#1F2D3A] bg-[#111A22] px-6 py-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleRerun}
+              disabled={rerunning}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1F2D3A] bg-[#0B1117] px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-sky-500/50 hover:text-white disabled:opacity-60"
+            >
+              {rerunning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5 text-sky-400" />
+              )}
+              Re-run Check
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyWhatsAppReply()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20"
+            >
+              {waToast ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <MessageSquare className="h-3.5 w-3.5" />
+              )}
+              {waToast ? 'Copied WhatsApp Reply' : 'Copy WhatsApp Reply'}
+            </button>
+          </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button

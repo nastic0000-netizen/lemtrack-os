@@ -40,6 +40,7 @@ export interface Campaign {
   key_message: string;
   starts_at: string;
   ends_at: string;
+  assigned_creator_ids?: string[];
   channel_rules: Record<Channel, ChannelRule>;
 }
 
@@ -51,6 +52,7 @@ export interface CreatorRep {
   tier: CreatorTier;
   market: Market;
   campus: Campus;
+  is_roster?: boolean;
 }
 
 export interface Deliverable {
@@ -64,6 +66,9 @@ export interface Deliverable {
   proof_file_hash: string;
   proof_file_name?: string;
   proof_image_url?: string;
+  submitted_name?: string;
+  submitted_handle?: string;
+  version?: number;
   due_at: string;
   submitted_at: string;
   reach: number;
@@ -152,6 +157,17 @@ export interface PublicShareBundle {
   verified_deliverables: PublicShareDeliverable[];
 }
 
+export type IdentityStatus = 'roster_match' | 'handle_mismatch' | 'unregistered';
+
+export interface IdentityMatch {
+  status: IdentityStatus;
+  matchedCreator?: CreatorRep;
+  suggestedCreator?: CreatorRep;
+  normalizedSubmittedHandle: string;
+  displaySubmittedName: string;
+  displaySubmittedHandle: string;
+}
+
 export interface ReceiptStatusResult {
   receipt_id: string;
   campaign_name: string;
@@ -159,4 +175,16 @@ export interface ReceiptStatusResult {
   submitted_at: string;
   verdict: Verdict;
   feedback_note: string | null;
+  version: number;
+  can_resubmit: boolean;
+  post_url: string;
+  caption: string;
+  notes: string;
+}
+
+export interface ResubmitDeliverableResult {
+  receipt_id: string;
+  version: number;
+  verdict: Verdict;
+  duplicate_flag: boolean;
 }

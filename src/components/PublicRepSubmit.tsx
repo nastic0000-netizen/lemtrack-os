@@ -28,9 +28,14 @@ import {
   fetchPublicCampaignBySlug,
   fetchSubmissionStatusByReceipt,
   loadLocalDataset,
+  resubmitPublicDeliverable,
   saveLocalDataset,
   uploadProofImageCloud,
 } from '../lib/dataService';
+import {
+  isOfficialRosterRep,
+  normalizeHandle,
+} from '../lib/identity';
 import {
   createThumbnailWithStats,
   fileToBase64,
@@ -65,8 +70,30 @@ function channelToPlatform(ch: Channel): Platform {
 
 export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }) => {
   const draftKey = `lemtrack_draft_${campaignSlug.toLowerCase()}`;
+  const recentKey = `lemtrack_recent_receipts_${campaignSlug.toLowerCase()}`;
+
+  const readRecentReceipts = (): string[] => {
+    try {
+      const raw = localStorage.getItem(recentKey);
+      const parsed = raw ? (JSON.parse(raw) as string[]) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 6) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const saveRecentReceipt = (id: string) => {
+    const next = [id, ...readRecentReceipts().filter((x) => x !== id)].slice(0, 6);
+    setRecentReceipts(next);
+    try {
+      localStorage.setItem(recentKey, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const [tab, setTab] = useState<'submit' | 'status'>('submit');
+  const [recentReceipts, setRecentReceipts] = useState<string[]>(readRecentReceipts);
   const [campaign, setCampaign] = useState<Campaign | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -111,11 +138,25 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
     campaignName: string;
   } | null>(null);
 
-  // Receipt Status Lookup state
+  // Receipt Status Lookup & Resubmission state
   const [lookupId, setLookupId] = useState('');
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupResult, setLookupResult] = useState<ReceiptStatusResult | null>(null);
   const [lookupError, setLookupError] = useState('');
+  const [showResubmitForm, setShowResubmitForm] = useState(false);
+  const [resubmitUrl, setResubmitUrl] = useState('');
+  const [resubmitCaption, setResubmitCaption] = useState('');
+  const [resubmitFile, setResubmitFile] = useState<File | null>(null);
+  const [resubmitFileName, setResubmitFileName] = useState('');
+  const [resubmitHash, setResubmitHash] = useState('');
+  const [resubmitPreview, setResubmitPreview] = useState<string | undefined>(undefined);
+  const [resubmitCompression, setResubmitCompression] = useState<{
+    original: number;
+    compressed: number;
+  } | null>(null);
+  const [resubmitDupHash, setResubmitDupHash] = useState(false);
+  const [resubmitBusy, setResubmitBusy] = useState(false);
+  const [resubmitMessage, setResubmitMessage] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -226,6 +267,9 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
         proof_file_hash: finalHash,
         proof_file_name: fileName || undefined,
         proof_image_url: storedImageUrl,
+        submitted_name: repName.trim(),
+        submitted_handle: handleFormatted,
+        version: 1,
         campus_code: channel === 'campus_activation' ? campusCode.trim() : undefined,
         check_in_at: channel === 'campus_activation' ? nowIso : undefined,
         due_at: campaign.ends_at,
@@ -276,18 +320,23 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
         if (rpcErr) throw rpcErr;
       } else {
         const dataset = loadLocalDataset();
+        // Match ONLY official roster reps by normalized handle so unknown submitters never pollute the roster
+        const normSubmitted = normalizeHandle(handleFormatted);
         let creator = dataset.creators.find(
-          (c) => c.handle.toLowerCase() === handleFormatted.toLowerCase()
+          (c) =>
+            isOfficialRosterRep(c) &&
+            normalizeHandle(c.handle) === normSubmitted
         );
         if (!creator) {
           creator = {
-            id: `REP-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+            id: `EXT-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
             name: repName.trim(),
             handle: handleFormatted,
             platform: channelToPlatform(channel),
             tier: 'campus_rep',
             market,
             campus,
+            is_roster: false,
           };
           dataset.creators = [creator, ...dataset.creators];
         }
@@ -308,6 +357,7 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
       } catch {
         // ignore
       }
+      saveRecentReceipt(deliverableId);
       setDraftSavedAt(null);
       setReceipt({
         id: deliverableId,
@@ -330,23 +380,108 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
     void executeSubmit();
   };
 
-  const handleLookup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!lookupId.trim()) return;
+  const runReceiptLookup = async (idToCheck: string) => {
+    const clean = idToCheck.trim().toUpperCase();
+    if (!clean) return;
+    setLookupId(clean);
     setLookupLoading(true);
     setLookupError('');
     setLookupResult(null);
+    setShowResubmitForm(false);
+    setResubmitMessage('');
     try {
-      const res = await fetchSubmissionStatusByReceipt(campaignSlug, lookupId);
+      const res = await fetchSubmissionStatusByReceipt(campaignSlug, clean);
       if (!res) {
         setLookupError('No submission matched that Receipt ID for this campaign.');
       } else {
         setLookupResult(res);
+        setResubmitUrl(res.post_url);
+        setResubmitCaption(res.caption);
+        saveRecentReceipt(res.receipt_id);
       }
     } catch {
       setLookupError('Unable to reach status service. Check your connection and try again.');
     } finally {
       setLookupLoading(false);
+    }
+  };
+
+  const handleLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runReceiptLookup(lookupId);
+  };
+
+  const handleResubmitFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setResubmitFile(file);
+    setResubmitFileName(file.name);
+    setResubmitDupHash(false);
+    setResubmitCompression(null);
+    const sha = await computeFileSha256(file);
+    setResubmitHash(sha);
+    const [compressed, dup] = await Promise.all([
+      createThumbnailWithStats(file, 720, 0.72),
+      checkProofHashDuplicate(sha),
+    ]);
+    setResubmitPreview(compressed.dataUrl);
+    if (compressed.dataUrl) {
+      setResubmitCompression({
+        original: compressed.originalBytes,
+        compressed: compressed.compressedBytes,
+      });
+    }
+    setResubmitDupHash(dup);
+  };
+
+  const handleResubmitSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lookupResult || !campaign) return;
+    setResubmitBusy(true);
+    setLookupError('');
+    setResubmitMessage('');
+    try {
+      let proofUrl = resubmitPreview;
+      if (resubmitFile && IS_LIVE_CLOUD) {
+        const uploaded = await uploadProofImageCloud(
+          resubmitFile,
+          campaign.slug,
+          resubmitHash || `v${lookupResult.version + 1}`
+        );
+        if (uploaded) proofUrl = uploaded;
+      }
+
+      const updated = await resubmitPublicDeliverable({
+        slug: campaign.slug,
+        receiptId: lookupResult.receipt_id,
+        postUrl: resubmitUrl,
+        caption: resubmitCaption,
+        proofHash: resubmitHash,
+        proofUrl,
+        proofFileName: resubmitFileName || undefined,
+      });
+
+      setResubmitMessage(
+        updated.duplicate_flag
+          ? `Resubmitted as v${updated.version}, but duplicate proof/URL is still flagged. Please upload a fresh unique screenshot.`
+          : `Fixed proof attached as v${updated.version} under ${updated.receipt_id}. Status updated to NEEDS REVIEW.`
+      );
+      setShowResubmitForm(false);
+      setResubmitFile(null);
+      setResubmitFileName('');
+      setResubmitHash('');
+      setResubmitPreview(undefined);
+      setResubmitCompression(null);
+
+      const refreshed = await fetchSubmissionStatusByReceipt(
+        campaignSlug,
+        lookupResult.receipt_id
+      );
+      if (refreshed) setLookupResult(refreshed);
+    } catch (err) {
+      setLookupError(err instanceof Error ? err.message : 'Resubmission failed.');
+    } finally {
+      setResubmitBusy(false);
     }
   };
 
@@ -441,18 +576,49 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
               </button>
             </form>
 
+            {recentReceipts.length > 0 && (
+              <div className="mt-3">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Recent Receipts on this phone
+                </p>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {recentReceipts.map((id) => (
+                    <button
+                      type="button"
+                      key={id}
+                      onClick={() => void runReceiptLookup(id)}
+                      className="rounded-md border border-[#1F2D3A] bg-[#0B1117] px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-300 transition hover:border-emerald-500/50 hover:text-emerald-300"
+                    >
+                      {id}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {lookupError && (
               <div className="mt-4 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
                 {lookupError}
               </div>
             )}
 
+            {resubmitMessage && (
+              <div className="mt-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+                {resubmitMessage}
+              </div>
+            )}
+
             {lookupResult && (
-              <div className="mt-4 rounded-xl border border-[#1F2D3A] bg-[#0B1117] p-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-sm font-bold text-sky-400">
-                    {lookupResult.receipt_id}
-                  </span>
+              <div className="mt-4 rounded-xl border border-[#1F2D3A] bg-[#0B1117] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-sm font-bold text-sky-400">
+                      {lookupResult.receipt_id}
+                    </span>
+                    <span className="rounded border border-[#1F2D3A] bg-[#111A22] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                      v{lookupResult.version}
+                    </span>
+                  </div>
                   <VerdictBadge verdict={lookupResult.verdict} />
                 </div>
                 <p className="text-xs text-slate-300">
@@ -468,6 +634,109 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
                     </span>
                     <p className="mt-1">{lookupResult.feedback_note}</p>
                   </div>
+                )}
+
+                {lookupResult.verdict === 'VERIFIED' && (
+                  <p className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-300">
+                    This receipt is verified and locked. No further resubmission is needed.
+                  </p>
+                )}
+
+                {lookupResult.can_resubmit && !showResubmitForm && (
+                  <button
+                    type="button"
+                    onClick={() => setShowResubmitForm(true)}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition hover:bg-amber-400"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Resubmit Fixed Proof (v{lookupResult.version + 1})
+                  </button>
+                )}
+
+                {showResubmitForm && (
+                  <form
+                    onSubmit={(e) => void handleResubmitSubmit(e)}
+                    className="space-y-3 border-t border-[#1F2D3A] pt-3"
+                  >
+                    <p className="text-xs font-semibold text-white">
+                      Upload Fixed Proof (attaches as v{lookupResult.version + 1} to {lookupResult.receipt_id})
+                    </p>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-300">
+                        Updated Post URL
+                      </label>
+                      <input
+                        type="url"
+                        value={resubmitUrl}
+                        onChange={(e) => setResubmitUrl(e.target.value)}
+                        placeholder="https://..."
+                        className="mt-1 w-full rounded-lg border border-[#1F2D3A] bg-[#111A22] px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-300">
+                        Updated Caption
+                      </label>
+                      <textarea
+                        required
+                        rows={3}
+                        value={resubmitCaption}
+                        onChange={(e) => setResubmitCaption(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-[#1F2D3A] bg-[#111A22] px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-300">
+                        New Proof Screenshot
+                      </label>
+                      <label className="mt-1 flex cursor-pointer items-center gap-2.5 rounded-lg border border-dashed border-[#2C3F52] bg-[#111A22] px-3 py-3 text-xs text-slate-300 hover:border-emerald-500/60">
+                        <Camera className="h-4 w-4 text-emerald-400" />
+                        <span className="truncate">
+                          {resubmitFileName || 'Tap to pick fresh screenshot'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => void handleResubmitFile(e)}
+                          className="hidden"
+                        />
+                      </label>
+                      {resubmitCompression && (
+                        <p className="mt-1 font-mono text-[10px] text-emerald-300">
+                          Compressed: {formatBytes(resubmitCompression.original)} →{' '}
+                          {formatBytes(resubmitCompression.compressed)}
+                        </p>
+                      )}
+                      {resubmitPreview && (
+                        <img
+                          src={resubmitPreview}
+                          alt="Resubmission preview"
+                          className="mt-2 max-h-40 w-full rounded-lg border border-[#1F2D3A] object-cover"
+                        />
+                      )}
+                      {resubmitDupHash && (
+                        <p className="mt-2 rounded border border-rose-500/40 bg-rose-500/10 p-2 text-[11px] text-rose-200">
+                          Duplicate image detected — please upload a different screenshot.
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowResubmitForm(false)}
+                        className="flex-1 rounded-lg border border-[#1F2D3A] py-2 text-xs font-semibold text-slate-300"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={resubmitBusy}
+                        className="flex-1 rounded-lg bg-emerald-500 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+                      >
+                        {resubmitBusy ? 'Uploading...' : `Submit v${lookupResult.version + 1}`}
+                      </button>
+                    </div>
+                  </form>
                 )}
               </div>
             )}

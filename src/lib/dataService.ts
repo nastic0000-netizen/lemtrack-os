@@ -5,6 +5,7 @@ import type {
   Deliverable,
   PublicShareBundle,
   ReceiptStatusResult,
+  ResubmitDeliverableResult,
   VerificationResult,
 } from '../types';
 import {
@@ -133,9 +134,18 @@ export async function fetchAgencyDataset(): Promise<AppDataset> {
   }
 
   return {
-    campaigns: (campRes.data ?? []) as Campaign[],
-    creators: (creatorRes.data ?? []) as CreatorRep[],
-    deliverables: (delivRes.data ?? []) as Deliverable[],
+    campaigns: ((campRes.data ?? []) as Campaign[]).map((c) => ({
+      ...c,
+      assigned_creator_ids: c.assigned_creator_ids ?? [],
+    })),
+    creators: ((creatorRes.data ?? []) as CreatorRep[]).map((cr) => ({
+      ...cr,
+      is_roster: cr.is_roster !== false,
+    })),
+    deliverables: ((delivRes.data ?? []) as Deliverable[]).map((d) => ({
+      ...d,
+      version: d.version ?? 1,
+    })),
     resultsById,
   };
 }
@@ -153,6 +163,7 @@ export async function upsertCampaignCloud(campaign: Campaign): Promise<void> {
     key_message: campaign.key_message,
     starts_at: campaign.starts_at,
     ends_at: campaign.ends_at,
+    assigned_creator_ids: campaign.assigned_creator_ids ?? [],
     channel_rules: campaign.channel_rules,
   });
   if (error) throw error;
@@ -175,9 +186,37 @@ export async function upsertCreatorsCloud(creators: CreatorRep[]): Promise<void>
       tier: c.tier,
       market: c.market,
       campus: c.campus,
+      is_roster: c.is_roster !== false,
     }))
   );
   if (error) throw error;
+}
+
+export async function linkDeliverableToRepCloud(
+  deliverableId: string,
+  creatorId: string,
+  auditEntry: AuditLogEntry,
+  promoteCreator?: CreatorRep
+): Promise<void> {
+  if (!IS_LIVE_CLOUD || !supabase) return;
+  if (promoteCreator) {
+    await upsertCreatorsCloud([{ ...promoteCreator, is_roster: true }]);
+  }
+  const { error } = await supabase
+    .from('deliverables')
+    .update({ creator_id: creatorId })
+    .eq('id', deliverableId);
+  if (error) throw error;
+
+  const { error: audErr } = await supabase.from('audit_logs').insert({
+    id: auditEntry.id,
+    deliverable_id: deliverableId,
+    actor: auditEntry.actor,
+    action: auditEntry.action,
+    reason: auditEntry.reason,
+    timestamp: auditEntry.timestamp,
+  });
+  if (audErr) throw audErr;
 }
 
 export async function persistVerificationResultCloud(
@@ -329,19 +368,34 @@ export async function fetchSubmissionStatusByReceipt(
     );
     if (!deliverable) return null;
     const result = local.resultsById[deliverable.id];
+    const verdict = result?.verdict ?? 'NEEDS_REVIEW';
+    const hasReuploadRequest = Boolean(
+      result?.audit_log.some(
+        (a) => a.action === 'REQUEST_REUPLOAD' || a.action === 'BULK_REQUEST_REUPLOAD'
+      )
+    );
     const feedback = result?.audit_log.find(
       (a) =>
         a.action === 'REQUEST_REUPLOAD' ||
+        a.action === 'BULK_REQUEST_REUPLOAD' ||
         a.action === 'MANUAL_OVERRIDE' ||
-        a.action === 'MANUAL_APPROVE'
+        a.action === 'MANUAL_APPROVE' ||
+        a.action === 'BULK_MANUAL_APPROVE'
     );
     return {
       receipt_id: deliverable.id,
       campaign_name: campaign.name,
       channel: deliverable.channel,
       submitted_at: deliverable.submitted_at || deliverable.due_at,
-      verdict: result?.verdict ?? 'NEEDS_REVIEW',
+      verdict,
       feedback_note: feedback?.reason ?? null,
+      version: deliverable.version ?? 1,
+      can_resubmit:
+        verdict === 'MISSING_OR_FLAGGED' ||
+        (verdict !== 'VERIFIED' && hasReuploadRequest),
+      post_url: deliverable.post_url ?? '',
+      caption: deliverable.caption ?? '',
+      notes: deliverable.transcript_or_notes ?? '',
     };
   }
 
@@ -351,4 +405,126 @@ export async function fetchSubmissionStatusByReceipt(
   });
   if (error || !data) return null;
   return data as ReceiptStatusResult;
+}
+
+export async function resubmitPublicDeliverable(params: {
+  slug: string;
+  receiptId: string;
+  postUrl: string;
+  caption: string;
+  proofHash: string;
+  proofUrl?: string;
+  proofFileName?: string;
+}): Promise<ResubmitDeliverableResult> {
+  const cleanReceipt = params.receiptId.trim().toUpperCase();
+
+  if (!IS_LIVE_CLOUD || !supabase) {
+    const dataset = loadLocalDataset();
+    const campaign = dataset.campaigns.find(
+      (c) => c.slug.toLowerCase() === params.slug.trim().toLowerCase()
+    );
+    if (!campaign) throw new Error('Campaign not found.');
+
+    const idx = dataset.deliverables.findIndex(
+      (d) => d.campaign_id === campaign.id && d.id.toUpperCase() === cleanReceipt
+    );
+    if (idx < 0) throw new Error(`Receipt ${cleanReceipt} not found.`);
+
+    const existing = dataset.deliverables[idx];
+    const currentResult = dataset.resultsById[existing.id];
+    const currentVerdict = currentResult?.verdict ?? 'NEEDS_REVIEW';
+    const latestAction = currentResult?.audit_log[0]?.action ?? '';
+
+    if (currentVerdict === 'VERIFIED') {
+      throw new Error(`Receipt ${existing.id} is already VERIFIED and cannot be overwritten.`);
+    }
+    if (
+      currentVerdict !== 'MISSING_OR_FLAGGED' &&
+      !['REQUEST_REUPLOAD', 'BULK_REQUEST_REUPLOAD'].includes(latestAction)
+    ) {
+      throw new Error(`Receipt ${existing.id} is not open for resubmission.`);
+    }
+
+    const trimmedHash = params.proofHash.trim();
+    const trimmedUrl = params.postUrl.trim().toLowerCase().replace(/\/+$/, '');
+
+    const dupHash =
+      trimmedHash.length > 0 &&
+      dataset.deliverables.some(
+        (d) => d.id !== existing.id && d.proof_file_hash.trim() === trimmedHash
+      );
+    const dupUrl =
+      trimmedUrl.length > 0 &&
+      dataset.deliverables.some(
+        (d) =>
+          d.id !== existing.id &&
+          d.post_url.trim().toLowerCase().replace(/\/+$/, '') === trimmedUrl
+      );
+
+    const prevVersion = existing.version ?? 1;
+    const nextVersion = prevVersion + 1;
+    const nextVerdict = dupHash || dupUrl ? 'MISSING_OR_FLAGGED' : 'NEEDS_REVIEW';
+    const nowIso = new Date().toISOString();
+
+    dataset.deliverables[idx] = {
+      ...existing,
+      post_url: params.postUrl.trim(),
+      caption: params.caption.trim(),
+      proof_file_hash: trimmedHash || existing.proof_file_hash,
+      proof_image_url: params.proofUrl ?? existing.proof_image_url,
+      proof_file_name: params.proofFileName ?? existing.proof_file_name,
+      version: nextVersion,
+      submitted_at: nowIso,
+    };
+
+    const auditEntry: AuditLogEntry = {
+      id: `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      actor: 'Public Rep Portal',
+      action: `RESUBMITTED_V${nextVersion}`,
+      reason: dupHash
+        ? `v${prevVersion} flagged → v${nextVersion} resubmitted, but duplicate SHA-256 hash still detected.`
+        : dupUrl
+        ? `v${prevVersion} flagged → v${nextVersion} resubmitted, but duplicate post URL still detected.`
+        : `v${prevVersion} flagged → v${nextVersion} resubmitted for agency review.`,
+      timestamp: nowIso,
+    };
+
+    dataset.resultsById[existing.id] = {
+      ...(currentResult ?? {
+        deliverable_id: existing.id,
+        deterministic_checks: [],
+        ai_checklist: [],
+        sentiment: 'neutral',
+        brand_safety_flag: false,
+        verdict: nextVerdict,
+        engine_source: 'deterministic_local',
+        checked_at: nowIso,
+        audit_log: [],
+      }),
+      verdict: nextVerdict,
+      engine_source: 'deterministic_local',
+      checked_at: nowIso,
+      audit_log: [auditEntry, ...(currentResult?.audit_log ?? [])],
+    };
+
+    saveLocalDataset(dataset);
+    return {
+      receipt_id: existing.id,
+      version: nextVersion,
+      verdict: nextVerdict,
+      duplicate_flag: dupHash || dupUrl,
+    };
+  }
+
+  const { data, error } = await supabase.rpc('resubmit_public_deliverable', {
+    p_slug: params.slug.trim(),
+    p_receipt_id: cleanReceipt,
+    p_post_url: params.postUrl.trim(),
+    p_caption: params.caption.trim(),
+    p_proof_hash: params.proofHash.trim(),
+    p_proof_url: params.proofUrl ?? null,
+    p_proof_file_name: params.proofFileName ?? null,
+  });
+  if (error) throw error;
+  return data as ResubmitDeliverableResult;
 }

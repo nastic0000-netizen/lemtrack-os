@@ -17,12 +17,14 @@ import type {
 } from '../types';
 import { calcEngagementRate, formatCompactNumber } from '../lib/format';
 import { findDuplicateHash, findDuplicateUrl } from '../lib/verifyDeterministic';
-import { ChannelPill, VerdictBadge } from './StatusBadges';
+import { resolveRepIdentity } from '../lib/identity';
+import { ChannelPill, IdentityBadge, VerdictBadge } from './StatusBadges';
 import { PRESET_REASONS } from './ReviewDrawer';
 
 interface VerificationQueueProps {
   deliverables: Deliverable[];
   allDeliverables: Deliverable[];
+  creators: CreatorRep[];
   creatorsById: Record<string, CreatorRep>;
   campaignsById: Record<string, Campaign>;
   resultsById: Record<string, VerificationResult>;
@@ -39,6 +41,7 @@ interface VerificationQueueProps {
 export const VerificationQueue: React.FC<VerificationQueueProps> = ({
   deliverables,
   allDeliverables,
+  creators,
   creatorsById,
   campaignsById,
   resultsById,
@@ -259,6 +262,8 @@ export const VerificationQueue: React.FC<VerificationQueueProps> = ({
                   const dupHash = findDuplicateHash(d, allDeliverables);
                   const dupUrl = findDuplicateUrl(d, allDeliverables);
                   const isChecked = selectedIds.includes(d.id);
+                  const identity = resolveRepIdentity(d, creators);
+                  const version = d.version ?? 1;
 
                   return (
                     <tr
@@ -286,10 +291,15 @@ export const VerificationQueue: React.FC<VerificationQueueProps> = ({
                         className="px-3 py-2.5"
                         onClick={() => onSelectDeliverable(d.id)}
                       >
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono text-xs font-semibold text-sky-400 whitespace-nowrap">
                             {d.id}
                           </span>
+                          {version > 1 && (
+                            <span className="rounded border border-violet-500/35 bg-violet-500/15 px-1.5 py-0.5 font-mono text-[9px] font-bold text-violet-300 whitespace-nowrap">
+                              RESUBMITTED (v{version})
+                            </span>
+                          )}
                           {(dupHash || dupUrl) && (
                             <span
                               title={
@@ -312,11 +322,14 @@ export const VerificationQueue: React.FC<VerificationQueueProps> = ({
                         className="px-3 py-2.5"
                         onClick={() => onSelectDeliverable(d.id)}
                       >
-                        <p className="max-w-[180px] truncate text-xs font-semibold text-slate-100">
-                          {creator?.name ?? 'Unknown'}
-                        </p>
-                        <p className="max-w-[180px] truncate text-[11px] text-slate-400">
-                          {creator?.handle} ·{' '}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="max-w-[150px] truncate text-xs font-semibold text-slate-100">
+                            {identity.displaySubmittedName}
+                          </p>
+                          <IdentityBadge status={identity.status} compact />
+                        </div>
+                        <p className="max-w-[200px] truncate text-[11px] text-slate-400">
+                          {identity.displaySubmittedHandle} ·{' '}
                           {creator?.campus !== 'N/A' ? creator?.campus : creator?.market}
                         </p>
                       </td>

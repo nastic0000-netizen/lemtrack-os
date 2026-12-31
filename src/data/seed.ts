@@ -5,7 +5,7 @@ import {
   runLocalAIFallback,
 } from '../lib/verifyDeterministic';
 
-export const DEMO_DATA_VERSION = 'v2.0.0-lemtrack';
+export const DEMO_DATA_VERSION = 'v2.1.0-lemtrack';
 
 export function buildDefaultChannelRules(
   mentions: string[],
@@ -64,6 +64,7 @@ export const INITIAL_CAMPAIGNS: Campaign[] = [
       'No Raver Left Behind — secure your Tidal Rave 2026 campus tickets and join the biggest beach festival experience in West Africa.',
     starts_at: '2026-10-15T08:00:00Z',
     ends_at: '2026-11-18T23:59:00Z',
+    assigned_creator_ids: ['REP-01', 'REP-02', 'REP-03', 'REP-04', 'REP-05', 'REP-06', 'REP-07', 'REP-10', 'REP-11', 'REP-12'],
     channel_rules: {
       instagram_reel: {
         required_mentions: ['@tidalravefestival', '@kuulpeeps'],
@@ -115,6 +116,7 @@ export const INITIAL_CAMPAIGNS: Campaign[] = [
       'Share A Coke with your crew on campus — grab a personalized refreshing bottle and celebrate real friendship moments together.',
     starts_at: '2026-11-01T08:00:00Z',
     ends_at: '2026-12-10T23:59:00Z',
+    assigned_creator_ids: ['REP-01', 'REP-03', 'REP-04', 'REP-05', 'REP-06', 'REP-07', 'REP-08', 'REP-09', 'REP-11', 'REP-12'],
     channel_rules: {
       instagram_reel: {
         required_mentions: ['@cocacolaghana'],
@@ -157,18 +159,21 @@ export const INITIAL_CAMPAIGNS: Campaign[] = [
 ];
 
 export const INITIAL_CREATORS: CreatorRep[] = [
-  { id: 'REP-01', name: 'Kwame Boateng', handle: '@kwame.motion', platform: 'instagram', tier: 'micro', market: 'GH', campus: 'UG Legon' },
-  { id: 'REP-02', name: 'Abena Mensah', handle: '@abenavibes', platform: 'tiktok', tier: 'macro', market: 'GH', campus: 'UG Legon' },
-  { id: 'REP-03', name: 'Yaw Osei', handle: '@yaw_knust', platform: 'x', tier: 'campus_rep', market: 'GH', campus: 'KNUST' },
-  { id: 'REP-04', name: 'Efua Darko', handle: '@efuadarko_', platform: 'instagram', tier: 'micro', market: 'GH', campus: 'KNUST' },
-  { id: 'REP-05', name: 'Kofi Tetteh', handle: '@kofit_ucc', platform: 'whatsapp', tier: 'campus_rep', market: 'GH', campus: 'UCC' },
-  { id: 'REP-06', name: 'Ama Serwaa', handle: '@amaserwaa.tv', platform: 'tiktok', tier: 'micro', market: 'GH', campus: 'UCC' },
-  { id: 'REP-07', name: 'Daniel Appiah', handle: '@dan_upsa', platform: 'campus', tier: 'campus_rep', market: 'GH', campus: 'UPSA' },
-  { id: 'REP-08', name: 'Seyi Adeyemi', handle: '@seyishots', platform: 'instagram', tier: 'macro', market: 'NG', campus: 'N/A' },
-  { id: 'REP-09', name: 'Favour Okafor', handle: '@favourok', platform: 'tiktok', tier: 'micro', market: 'NG', campus: 'N/A' },
-  { id: 'REP-10', name: 'Prince Johnson', handle: '@prince_lr', platform: 'instagram', tier: 'micro', market: 'LR', campus: 'N/A' },
-  { id: 'REP-11', name: 'Nadia Owusu', handle: '@nadiaspark', platform: 'instagram', tier: 'nano', market: 'GH', campus: 'UG Legon' },
-  { id: 'REP-12', name: 'Kojo Frimpong', handle: '@kojo.campus', platform: 'campus', tier: 'campus_rep', market: 'GH', campus: 'KNUST' },
+  { id: 'REP-01', name: 'Kwame Boateng', handle: '@kwame.motion', platform: 'instagram', tier: 'micro', market: 'GH', campus: 'UG Legon', is_roster: true },
+  { id: 'REP-02', name: 'Abena Mensah', handle: '@abenavibes', platform: 'tiktok', tier: 'macro', market: 'GH', campus: 'UG Legon', is_roster: true },
+  { id: 'REP-03', name: 'Yaw Osei', handle: '@yaw_knust', platform: 'x', tier: 'campus_rep', market: 'GH', campus: 'KNUST', is_roster: true },
+  { id: 'REP-04', name: 'Efua Darko', handle: '@efuadarko_', platform: 'instagram', tier: 'micro', market: 'GH', campus: 'KNUST', is_roster: true },
+  { id: 'REP-05', name: 'Kofi Tetteh', handle: '@kofit_ucc', platform: 'whatsapp', tier: 'campus_rep', market: 'GH', campus: 'UCC', is_roster: true },
+  { id: 'REP-06', name: 'Ama Serwaa', handle: '@amaserwaa.tv', platform: 'tiktok', tier: 'micro', market: 'GH', campus: 'UCC', is_roster: true },
+  { id: 'REP-07', name: 'Daniel Appiah', handle: '@dan_upsa', platform: 'campus', tier: 'campus_rep', market: 'GH', campus: 'UPSA', is_roster: true },
+  { id: 'REP-08', name: 'Seyi Adeyemi', handle: '@seyishots', platform: 'instagram', tier: 'macro', market: 'NG', campus: 'N/A', is_roster: true },
+  { id: 'REP-09', name: 'Favour Okafor', handle: '@favourok', platform: 'tiktok', tier: 'micro', market: 'NG', campus: 'N/A', is_roster: true },
+  { id: 'REP-10', name: 'Prince Johnson', handle: '@prince_lr', platform: 'instagram', tier: 'micro', market: 'LR', campus: 'N/A', is_roster: true },
+  { id: 'REP-11', name: 'Nadia Owusu', handle: '@nadiaspark', platform: 'instagram', tier: 'nano', market: 'GH', campus: 'UG Legon', is_roster: true },
+  { id: 'REP-12', name: 'Kojo Frimpong', handle: '@kojo.campus', platform: 'campus', tier: 'campus_rep', market: 'GH', campus: 'KNUST', is_roster: true },
+  // Ad-hoc external submitter stubs (is_roster: false) so identity resolution demos realistically
+  { id: 'EXT-MISMATCH1', name: 'Kwame Boateng', handle: '@kwame.alt', platform: 'instagram', tier: 'campus_rep', market: 'GH', campus: 'UG Legon', is_roster: false },
+  { id: 'EXT-UNREG1', name: 'Berna Ofori', handle: '@berna_legon', platform: 'tiktok', tier: 'campus_rep', market: 'GH', campus: 'UG Legon', is_roster: false },
 ];
 
 // Intentional duplicate SHA-256 hash pair to demonstrate anti-fraud detection
@@ -335,6 +340,49 @@ export const INITIAL_DELIVERABLES: Deliverable[] = [
     likes: 3420,
     comments: 204,
     shares: 388,
+  },
+  // Seeded HANDLE MISMATCH example (name matches Kwame Boateng on roster, handle differs)
+  {
+    id: 'DLV-110',
+    campaign_id: 'CMP-TR26',
+    creator_id: 'EXT-MISMATCH1',
+    submitted_name: 'Kwame Boateng',
+    submitted_handle: '@kwame.alt',
+    version: 1,
+    channel: 'instagram_story',
+    post_url: '',
+    caption: 'No Raver Left Behind! Grab your Tidal Rave 2026 pass via link in bio @tidalravefestival #TidalRave2026',
+    transcript_or_notes: 'Submitted from secondary campus IG handle — verify identity and link to @kwame.motion.',
+    proof_file_hash: 'a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abc110',
+    proof_file_name: 'kwame_alt_story_110.png',
+    due_at: '2026-11-17T18:00:00Z',
+    submitted_at: '2026-11-17T11:20:00Z',
+    reach: 4200,
+    impressions: 5900,
+    likes: 310,
+    comments: 28,
+    shares: 45,
+  },
+  // Seeded UNREGISTERED HANDLE example (not yet on official roster)
+  {
+    id: 'DLV-111',
+    campaign_id: 'CMP-TR26',
+    creator_id: 'EXT-UNREG1',
+    submitted_name: 'Berna Ofori',
+    submitted_handle: '@berna_legon',
+    version: 1,
+    channel: 'tiktok',
+    post_url: 'https://tiktok.com/@berna_legon/video/74300111',
+    caption: 'Campus squad locked in for the biggest beach festival in West Africa! Code BERNA26 in bio @tidalravefestival #TidalRave2026 #NoRaverLeftBehind',
+    transcript_or_notes: 'New campus volunteer submission — review and add to official roster if approved.',
+    proof_file_hash: 'a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abc111',
+    due_at: '2026-11-17T18:00:00Z',
+    submitted_at: '2026-11-17T14:40:00Z',
+    reach: 11800,
+    impressions: 16400,
+    likes: 940,
+    comments: 62,
+    shares: 138,
   },
   {
     id: 'DLV-201',

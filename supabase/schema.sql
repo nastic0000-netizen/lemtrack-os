@@ -20,6 +20,7 @@ create table if not exists public.campaigns (
   key_message text not null default '',
   starts_at timestamptz not null default now(),
   ends_at timestamptz not null,
+  assigned_creator_ids text[] not null default '{}'::text[],
   channel_rules jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
 );
@@ -32,6 +33,7 @@ create table if not exists public.creators (
   tier text not null default 'campus_rep',
   market text not null default 'GH',
   campus text not null default 'UG Legon',
+  is_roster boolean not null default true,
   created_at timestamptz not null default now()
 );
 
@@ -46,6 +48,9 @@ create table if not exists public.deliverables (
   proof_file_hash text not null default '',
   proof_file_name text,
   proof_image_url text,
+  submitted_name text,
+  submitted_handle text,
+  version integer not null default 1,
   campus_code text,
   check_in_at timestamptz,
   due_at timestamptz not null,
@@ -60,6 +65,13 @@ create table if not exists public.deliverables (
 
 create index if not exists idx_deliverables_campaign on public.deliverables(campaign_id);
 create index if not exists idx_deliverables_hash on public.deliverables(proof_file_hash) where proof_file_hash <> '';
+
+-- Safe idempotent upgrades for existing deployments (v2.0 -> v2.1)
+alter table public.campaigns add column if not exists assigned_creator_ids text[] not null default '{}'::text[];
+alter table public.creators add column if not exists is_roster boolean not null default true;
+alter table public.deliverables add column if not exists submitted_name text;
+alter table public.deliverables add column if not exists submitted_handle text;
+alter table public.deliverables add column if not exists version integer not null default 1;
 
 create table if not exists public.verification_results (
   deliverable_id text primary key references public.deliverables(id) on delete cascade,
@@ -224,14 +236,17 @@ begin
     raise exception 'Campaign not found for slug %', p_campaign_slug;
   end if;
 
+  -- Match ONLY official roster creators (`is_roster = true`) by normalized handle
   select id into v_creator_id
   from public.creators
-  where lower(handle) = lower(p_creator_handle)
+  where is_roster = true
+    and lower(regexp_replace(trim(handle), '^@+', '')) = lower(regexp_replace(trim(p_creator_handle), '^@+', ''))
   limit 1;
 
+  -- If unknown handle, create an ad-hoc stub marked is_roster = false so it never pollutes the official roster
   if v_creator_id is null then
-    v_creator_id := 'REP-' || upper(substr(md5(random()::text), 1, 6));
-    insert into public.creators (id, name, handle, platform, tier, market, campus)
+    v_creator_id := 'EXT-' || upper(substr(md5(random()::text), 1, 6));
+    insert into public.creators (id, name, handle, platform, tier, market, campus, is_roster)
     values (
       v_creator_id,
       trim(p_creator_name),
@@ -239,14 +254,15 @@ begin
       coalesce(nullif(p_creator_platform, ''), 'instagram'),
       'campus_rep',
       coalesce(nullif(p_creator_market, ''), 'GH'),
-      coalesce(nullif(p_creator_campus, ''), 'N/A')
+      coalesce(nullif(p_creator_campus, ''), 'N/A'),
+      false
     );
   end if;
 
   insert into public.deliverables (
     id, campaign_id, creator_id, channel, post_url, caption, transcript_or_notes,
-    proof_file_hash, proof_file_name, proof_image_url, campus_code, check_in_at,
-    due_at, submitted_at
+    proof_file_hash, proof_file_name, proof_image_url, submitted_name, submitted_handle,
+    version, campus_code, check_in_at, due_at, submitted_at
   ) values (
     p_deliverable_id,
     v_campaign.id,
@@ -258,6 +274,9 @@ begin
     coalesce(p_proof_file_hash, ''),
     p_proof_file_name,
     p_proof_image_url,
+    trim(p_creator_name),
+    trim(p_creator_handle),
+    1,
     nullif(p_campus_code, ''),
     case when p_channel = 'campus_activation' then v_now else null end,
     v_campaign.ends_at,
@@ -386,11 +405,32 @@ begin
     'channel', d.channel,
     'submitted_at', d.submitted_at,
     'verdict', vr.verdict,
+    'version', coalesce(d.version, 1),
+    'post_url', coalesce(d.post_url, ''),
+    'caption', coalesce(d.caption, ''),
+    'notes', coalesce(d.transcript_or_notes, ''),
+    'can_resubmit', (
+      vr.verdict = 'MISSING_OR_FLAGGED'
+      or (
+        vr.verdict <> 'VERIFIED'
+        and exists (
+          select 1 from public.audit_logs a2
+          where a2.deliverable_id = d.id
+            and a2.action in ('REQUEST_REUPLOAD', 'BULK_REQUEST_REUPLOAD')
+        )
+      )
+    ),
     'feedback_note', (
       select a.reason
       from public.audit_logs a
       where a.deliverable_id = d.id
-        and a.action in ('REQUEST_REUPLOAD', 'MANUAL_OVERRIDE', 'MANUAL_APPROVE')
+        and a.action in (
+          'REQUEST_REUPLOAD',
+          'BULK_REQUEST_REUPLOAD',
+          'MANUAL_OVERRIDE',
+          'MANUAL_APPROVE',
+          'BULK_MANUAL_APPROVE'
+        )
       order by a.timestamp desc
       limit 1
     )
@@ -407,6 +447,133 @@ begin
 end;
 $$;
 
+-- 4f. Hardened public resubmission RPC: attaches v2/v3 under the SAME Receipt ID.
+-- Strictly blocks overwriting VERIFIED receipts and re-checks duplicate hash / URL server-side.
+create or replace function public.resubmit_public_deliverable(
+  p_slug text,
+  p_receipt_id text,
+  p_post_url text,
+  p_caption text,
+  p_proof_hash text,
+  p_proof_url text,
+  p_proof_file_name text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_campaign public.campaigns%rowtype;
+  v_deliv public.deliverables%rowtype;
+  v_verdict text;
+  v_latest_action text;
+  v_next_version integer;
+  v_dup_hash boolean := false;
+  v_dup_url boolean := false;
+  v_new_verdict text;
+  v_now timestamptz := now();
+begin
+  select * into v_campaign
+  from public.campaigns
+  where lower(slug) = lower(trim(p_slug))
+  limit 1;
+
+  if not found then
+    raise exception 'Campaign not found for slug %', p_slug;
+  end if;
+
+  select * into v_deliv
+  from public.deliverables
+  where campaign_id = v_campaign.id
+    and upper(id) = upper(trim(p_receipt_id))
+  limit 1;
+
+  if not found then
+    raise exception 'Receipt % not found for campaign %', p_receipt_id, p_slug;
+  end if;
+
+  select verdict into v_verdict
+  from public.verification_results
+  where deliverable_id = v_deliv.id;
+
+  select action into v_latest_action
+  from public.audit_logs
+  where deliverable_id = v_deliv.id
+  order by timestamp desc
+  limit 1;
+
+  -- HARD GUARD: Never allow anonymous overwrite of VERIFIED deliverables
+  if v_verdict = 'VERIFIED' then
+    raise exception 'Receipt % is already VERIFIED and cannot be overwritten.', v_deliv.id;
+  end if;
+
+  if v_verdict <> 'MISSING_OR_FLAGGED'
+     and coalesce(v_latest_action, '') not in ('REQUEST_REUPLOAD', 'BULK_REQUEST_REUPLOAD') then
+    raise exception 'Receipt % is not open for resubmission.', v_deliv.id;
+  end if;
+
+  -- Re-check duplicate SHA-256 hash and post_url against OTHER deliverables
+  if p_proof_hash is not null and length(trim(p_proof_hash)) > 0 then
+    select exists(
+      select 1 from public.deliverables d
+      where d.id <> v_deliv.id
+        and d.proof_file_hash = trim(p_proof_hash)
+    ) into v_dup_hash;
+  end if;
+
+  if p_post_url is not null and length(trim(p_post_url)) > 0 then
+    select exists(
+      select 1 from public.deliverables d
+      where d.id <> v_deliv.id
+        and lower(rtrim(trim(d.post_url), '/')) = lower(rtrim(trim(p_post_url), '/'))
+    ) into v_dup_url;
+  end if;
+
+  v_next_version := coalesce(v_deliv.version, 1) + 1;
+  v_new_verdict := case when (v_dup_hash or v_dup_url) then 'MISSING_OR_FLAGGED' else 'NEEDS_REVIEW' end;
+
+  update public.deliverables
+  set
+    post_url = coalesce(p_post_url, v_deliv.post_url),
+    caption = coalesce(p_caption, v_deliv.caption),
+    proof_file_hash = coalesce(nullif(trim(p_proof_hash), ''), v_deliv.proof_file_hash),
+    proof_image_url = coalesce(nullif(trim(p_proof_url), ''), v_deliv.proof_image_url),
+    proof_file_name = coalesce(nullif(trim(p_proof_file_name), ''), v_deliv.proof_file_name),
+    version = v_next_version,
+    submitted_at = v_now
+  where id = v_deliv.id;
+
+  update public.verification_results
+  set
+    verdict = v_new_verdict,
+    engine_source = 'deterministic_local',
+    checked_at = v_now
+  where deliverable_id = v_deliv.id;
+
+  insert into public.audit_logs (id, deliverable_id, actor, action, reason, timestamp)
+  values (
+    'AUD-' || upper(substr(md5(random()::text), 1, 8)),
+    v_deliv.id,
+    'Public Rep Portal',
+    'RESUBMITTED_V' || v_next_version::text,
+    case
+      when v_dup_hash then 'v' || (v_next_version - 1)::text || ' flagged → v' || v_next_version::text || ' resubmitted, but duplicate SHA-256 hash still detected.'
+      when v_dup_url then 'v' || (v_next_version - 1)::text || ' flagged → v' || v_next_version::text || ' resubmitted, but duplicate post URL still detected.'
+      else 'v' || (v_next_version - 1)::text || ' flagged → v' || v_next_version::text || ' resubmitted for agency review.'
+    end,
+    v_now
+  );
+
+  return jsonb_build_object(
+    'receipt_id', v_deliv.id,
+    'version', v_next_version,
+    'verdict', v_new_verdict,
+    'duplicate_flag', (v_dup_hash or v_dup_url)
+  );
+end;
+$$;
+
 -- Grant execute permissions cleanly
 grant execute on function public.get_public_campaign_by_slug(text) to anon, authenticated;
 grant execute on function public.check_proof_hash_exists(text) to anon, authenticated;
@@ -415,3 +582,6 @@ grant execute on function public.submit_public_deliverable(
 ) to anon, authenticated;
 grant execute on function public.get_public_share_bundle(text) to anon, authenticated;
 grant execute on function public.get_submission_status_by_receipt(text, text) to anon, authenticated;
+grant execute on function public.resubmit_public_deliverable(
+  text, text, text, text, text, text, text
+) to anon, authenticated;

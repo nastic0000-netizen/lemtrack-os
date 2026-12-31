@@ -19,11 +19,15 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { CreatorRep, Deliverable, VerificationResult } from '../types';
+import type { Campaign, CreatorRep, Deliverable, VerificationResult } from '../types';
 import { calcEngagementTotal, formatCompactNumber } from '../lib/format';
+import { CampusCoveragePanel } from './CampusCoveragePanel';
 
 interface OverviewProps {
+  campaigns: Campaign[];
+  creators: CreatorRep[];
   deliverables: Deliverable[];
+  allDeliverables: Deliverable[];
   creatorsById: Record<string, CreatorRep>;
   resultsById: Record<string, VerificationResult>;
   onJumpToFlagged: () => void;
@@ -31,7 +35,10 @@ interface OverviewProps {
 }
 
 export const Overview: React.FC<OverviewProps> = ({
+  campaigns,
+  creators,
   deliverables,
+  allDeliverables,
   creatorsById,
   resultsById,
   onJumpToFlagged,
@@ -328,6 +335,23 @@ export const Overview: React.FC<OverviewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Compact Campus Submission Coverage Panel */}
+      {campaigns.length > 0 && (
+        <div className="rounded-xl border border-[#1F2D3A] bg-[#111A22] p-5 space-y-4">
+          <CampusCoveragePanel
+            campaign={campaigns[0]}
+            creators={creators}
+            deliverables={allDeliverables}
+            compact
+          />
+          {campaigns.length > 1 && (
+            <p className="text-[11px] text-slate-500">
+              Showing coverage for <strong className="text-slate-300">{campaigns[0].name}</strong>. Open <strong className="text-slate-300">Campaigns</strong> or filter by Campaign above to inspect all {campaigns.length} campaigns.
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Quick Flagged Snapshot */}
       {stats.flaggedItems.length > 0 && (
