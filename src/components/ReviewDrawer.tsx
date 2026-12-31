@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   Fingerprint,
   Loader2,
@@ -28,6 +30,14 @@ import {
 import { findDuplicateHash } from '../lib/verifyDeterministic';
 import { ChannelPill, SentimentPill, VerdictBadge } from './StatusBadges';
 
+export const PRESET_REASONS = [
+  'Blurry / unreadable screenshot',
+  'Missing mandatory @mention or #hashtag',
+  'Duplicate proof image',
+  'Wrong platform / broken link',
+  'Late submission',
+];
+
 interface ReviewDrawerProps {
   deliverable: Deliverable | null;
   campaign: Campaign | undefined;
@@ -35,6 +45,10 @@ interface ReviewDrawerProps {
   result: VerificationResult | undefined;
   allDeliverables: Deliverable[];
   onClose: () => void;
+  onPrev?: () => void;
+  onNext?: () => void;
+  hasPrev?: boolean;
+  hasNext?: boolean;
   onRerunCheck: (deliverableId: string) => Promise<void>;
   onManualAction: (
     deliverableId: string,
@@ -57,6 +71,10 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
   result,
   allDeliverables,
   onClose,
+  onPrev,
+  onNext,
+  hasPrev = false,
+  hasNext = false,
   onRerunCheck,
   onManualAction,
 }) => {
@@ -68,6 +86,30 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
   } | null>(null);
   const [reason, setReason] = useState('');
   const [overrideTarget, setOverrideTarget] = useState<Verdict>('VERIFIED');
+
+  useEffect(() => {
+    if (!deliverable) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT');
+      if (isTyping) return;
+
+      if (e.key === 'Escape') {
+        if (modalAction) setModalAction(null);
+        else onClose();
+      } else if (!modalAction && (e.key === 'j' || e.key === 'J' || e.key === 'ArrowRight')) {
+        if (hasNext && onNext) onNext();
+      } else if (!modalAction && (e.key === 'k' || e.key === 'K' || e.key === 'ArrowLeft')) {
+        if (hasPrev && onPrev) onPrev();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [deliverable, modalAction, hasNext, hasPrev, onNext, onPrev, onClose]);
 
   if (!deliverable || !result) return null;
 
@@ -122,13 +164,36 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
               {campaign?.name} ({campaign?.client}) · Due {formatDateTime(deliverable.due_at)}
             </p>
           </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg border border-[#1F2D3A] bg-[#0B1117] p-2 text-slate-400 transition hover:text-white"
-            aria-label="Close drawer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onPrev && (
+              <button
+                onClick={onPrev}
+                disabled={!hasPrev}
+                title="Previous (K / ←)"
+                className="rounded-lg border border-[#1F2D3A] bg-[#0B1117] p-2 text-slate-400 transition hover:text-white disabled:opacity-35"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+            )}
+            {onNext && (
+              <button
+                onClick={onNext}
+                disabled={!hasNext}
+                title="Next (J / →)"
+                className="rounded-lg border border-[#1F2D3A] bg-[#0B1117] p-2 text-slate-400 transition hover:text-white disabled:opacity-35"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              title="Close (Esc)"
+              className="rounded-lg border border-[#1F2D3A] bg-[#0B1117] p-2 text-slate-400 transition hover:text-white"
+              aria-label="Close drawer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Two-Column Side-by-Side Body */}
@@ -470,6 +535,28 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
               )}
 
               <div className="mt-4">
+                <label className="block text-xs font-medium text-slate-300">
+                  Preset Reasons (click to fill)
+                </label>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {PRESET_REASONS.map((preset) => (
+                    <button
+                      type="button"
+                      key={preset}
+                      onClick={() => setReason(preset)}
+                      className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                        reason === preset
+                          ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                          : 'border-[#1F2D3A] bg-[#0B1117] text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mt-3">
                 <label className="block text-xs font-medium text-slate-300">
                   Mandatory Reason <span className="text-rose-400">*</span>
                 </label>

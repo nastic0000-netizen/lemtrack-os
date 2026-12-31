@@ -112,6 +112,68 @@ export function findDuplicateUrl(
   return match ? match.id : null;
 }
 
+function stripTagsAndMentions(
+  caption: string,
+  requiredMentions: string[],
+  requiredHashtags: string[]
+): string {
+  let cleaned = caption.toLowerCase();
+  for (const m of requiredMentions) {
+    cleaned = cleaned.split(m.toLowerCase()).join(' ');
+  }
+  for (const h of requiredHashtags) {
+    cleaned = cleaned.split(h.toLowerCase()).join(' ');
+  }
+  return cleaned
+    .replace(/[@#][a-z0-9_.]+/gi, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tokenJaccardSimilarity(a: string, b: string): number {
+  const tokensA = new Set(a.split(' ').filter((w) => w.length >= 3));
+  const tokensB = new Set(b.split(' ').filter((w) => w.length >= 3));
+  if (tokensA.size < 4 || tokensB.size < 4) return 0;
+  let intersection = 0;
+  for (const t of tokensA) {
+    if (tokensB.has(t)) intersection += 1;
+  }
+  const union = tokensA.size + tokensB.size - intersection;
+  return union > 0 ? intersection / union : 0;
+}
+
+export function findNearDuplicateCaption(
+  deliverable: Deliverable,
+  campaign: Campaign,
+  allDeliverables: Deliverable[],
+  threshold = 0.85
+): { id: string; similarity: number } | null {
+  const rules = campaign.channel_rules[deliverable.channel];
+  const base = stripTagsAndMentions(
+    deliverable.caption,
+    rules.required_mentions,
+    rules.required_hashtags
+  );
+  if (base.split(' ').filter((w) => w.length >= 3).length < 4) return null;
+
+  for (const other of allDeliverables) {
+    if (other.id === deliverable.id || other.campaign_id !== deliverable.campaign_id) continue;
+    const otherRules = campaign.channel_rules[other.channel];
+    const compare = stripTagsAndMentions(
+      other.caption,
+      otherRules.required_mentions,
+      otherRules.required_hashtags
+    );
+    const sim = tokenJaccardSimilarity(base, compare);
+    if (sim >= threshold) {
+      return { id: other.id, similarity: sim };
+    }
+  }
+  return null;
+}
+
 export function runDeterministicChecks(
   deliverable: Deliverable,
   campaign: Campaign,
@@ -303,6 +365,17 @@ export function runDeterministicChecks(
   };
 
   checkChannelSpecifics(deliverable.channel);
+
+  // Soft anomaly warning: near-identical caption after stripping mandatory @mentions/#hashtags
+  const nearDup = findNearDuplicateCaption(deliverable, campaign, allDeliverables, 0.85);
+  if (nearDup) {
+    checks.push({
+      rule: 'Caption originality check',
+      passed: false,
+      severity: 'optional',
+      detail: `Soft warning: ${Math.round(nearDup.similarity * 100)}% caption overlap with ${nearDup.id} (tags stripped). Confirm not copy-paste spam.`,
+    });
+  }
 
   const mandatoryFailed = checks.some((c) => c.severity === 'mandatory' && !c.passed);
   const optionalFailed = checks.some((c) => c.severity === 'optional' && !c.passed);

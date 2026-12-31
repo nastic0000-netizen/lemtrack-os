@@ -313,6 +313,37 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
     setResultsById((prev) => ({ ...prev, [deliverableId]: updated }));
   };
 
+  const handleBulkAction = async (
+    ids: string[],
+    nextVerdict: Verdict,
+    actionLabel: string,
+    reason: string
+  ) => {
+    const nowIso = new Date().toISOString();
+    const updates: Record<string, VerificationResult> = {};
+    for (const id of ids) {
+      const current = resultsById[id];
+      if (!current) continue;
+      const entry: AuditLogEntry = {
+        id: `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+        actor: IS_LIVE_CLOUD ? 'Authenticated Reviewer' : 'Account Reviewer (Local Session)',
+        action: `BULK_${actionLabel}`,
+        reason,
+        timestamp: nowIso,
+      };
+      const updated: VerificationResult = {
+        ...current,
+        verdict: nextVerdict,
+        engine_source: 'manual_override',
+        checked_at: nowIso,
+        audit_log: [entry, ...current.audit_log],
+      };
+      updates[id] = updated;
+      await persistVerificationResultCloud(updated, entry);
+    }
+    setResultsById((prev) => ({ ...prev, ...updates }));
+  };
+
   const handleSignOut = async () => {
     if (supabase) await supabase.auth.signOut();
     setSignedIn(false);
@@ -333,6 +364,23 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
   const selectedDeliverable = selectedDeliverableId
     ? deliverables.find((d) => d.id === selectedDeliverableId) ?? null
     : null;
+
+  const selectedIndex = selectedDeliverableId
+    ? filteredDeliverables.findIndex((d) => d.id === selectedDeliverableId)
+    : -1;
+  const hasPrevDeliverable = selectedIndex > 0;
+  const hasNextDeliverable =
+    selectedIndex >= 0 && selectedIndex < filteredDeliverables.length - 1;
+  const goPrevDeliverable = () => {
+    if (hasPrevDeliverable) {
+      setSelectedDeliverableId(filteredDeliverables[selectedIndex - 1].id);
+    }
+  };
+  const goNextDeliverable = () => {
+    if (hasNextDeliverable) {
+      setSelectedDeliverableId(filteredDeliverables[selectedIndex + 1].id);
+    }
+  };
 
   const flaggedBadgeCount = filteredDeliverables.filter(
     (d) => resultsById[d.id]?.verdict === 'MISSING_OR_FLAGGED'
@@ -579,6 +627,7 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
                   resultsById={resultsById}
                   initialStatusFilter={queueInitialFilter}
                   onSelectDeliverable={(id) => setSelectedDeliverableId(id)}
+                  onBulkAction={handleBulkAction}
                 />
               )}
               {route === 'reps' && (
@@ -625,6 +674,10 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
         result={selectedDeliverable ? resultsById[selectedDeliverable.id] : undefined}
         allDeliverables={deliverables}
         onClose={() => setSelectedDeliverableId(null)}
+        onPrev={goPrevDeliverable}
+        onNext={goNextDeliverable}
+        hasPrev={hasPrevDeliverable}
+        hasNext={hasNextDeliverable}
         onRerunCheck={handleRerunCheck}
         onManualAction={(id, nextVerdict, label, reason) =>
           void handleManualAction(id, nextVerdict, label, reason)

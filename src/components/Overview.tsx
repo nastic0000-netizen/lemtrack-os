@@ -118,19 +118,19 @@ export const Overview: React.FC<OverviewProps> = ({
   return (
     <div className="space-y-6">
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-xl border border-[#1F2D3A] bg-[#111A22] p-5 transition hover:border-emerald-500/40">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="rounded-xl border border-[#1F2D3A] bg-[#111A22] p-4 transition hover:border-emerald-500/40">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-[11px] font-medium uppercase tracking-wider text-slate-400">
               Completion Rate
             </span>
-            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
           </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-bold tracking-tight text-white">
+          <div className="mt-2.5 flex items-baseline gap-2">
+            <span className="text-2xl font-bold tracking-tight text-white xl:text-3xl">
               {stats.completionRate.toFixed(1)}%
             </span>
-            <span className="text-xs text-slate-400">
+            <span className="text-xs text-slate-400 whitespace-nowrap">
               {stats.verifiedCount}/{stats.total} verified
             </span>
           </div>
@@ -142,58 +142,58 @@ export const Overview: React.FC<OverviewProps> = ({
           </div>
         </div>
 
-        <div className="rounded-xl border border-[#1F2D3A] bg-[#111A22] p-5 transition hover:border-sky-500/40">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
+        <div className="rounded-xl border border-[#1F2D3A] bg-[#111A22] p-4 transition hover:border-sky-500/40">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-[11px] font-medium uppercase tracking-wider text-slate-400">
               Verified Reach
             </span>
-            <Eye className="h-4 w-4 text-sky-400" />
+            <Eye className="h-4 w-4 shrink-0 text-sky-400" />
           </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-bold tracking-tight text-white">
+          <div className="mt-2.5 flex items-baseline gap-2">
+            <span className="text-2xl font-bold tracking-tight text-white xl:text-3xl">
               {formatCompactNumber(stats.verifiedReach)}
             </span>
-            <span className="text-xs text-emerald-400">Verified only</span>
+            <span className="text-xs text-emerald-400 whitespace-nowrap">Verified only</span>
           </div>
-          <p className="mt-3 text-xs text-slate-400">
+          <p className="mt-2.5 text-[11px] text-slate-400">
             Excludes unverified, duplicate, or flagged submissions.
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#1F2D3A] bg-[#111A22] p-5 transition hover:border-amber-500/40">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
+        <div className="rounded-xl border border-[#1F2D3A] bg-[#111A22] p-4 transition hover:border-amber-500/40">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-[11px] font-medium uppercase tracking-wider text-slate-400">
               Avg. Engagement Rate
             </span>
-            <Activity className="h-4 w-4 text-amber-400" />
+            <Activity className="h-4 w-4 shrink-0 text-amber-400" />
           </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-bold tracking-tight text-white">
+          <div className="mt-2.5 flex items-baseline gap-2">
+            <span className="text-2xl font-bold tracking-tight text-white xl:text-3xl">
               {stats.avgEr.toFixed(2)}%
             </span>
-            <span className="text-xs text-slate-400">likes + comments + shares</span>
+            <span className="text-[11px] text-slate-400 whitespace-nowrap">likes+comm+shares</span>
           </div>
-          <p className="mt-3 text-xs text-slate-400">
-            Benchmarked across active creators & campus reps.
+          <p className="mt-2.5 text-[11px] text-slate-400">
+            Benchmarked across active creators &amp; campus reps.
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#1F2D3A] bg-[#111A22] p-5 transition hover:border-rose-500/40">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
+        <div className="rounded-xl border border-[#1F2D3A] bg-[#111A22] p-4 transition hover:border-rose-500/40">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-[11px] font-medium uppercase tracking-wider text-slate-400">
               Flagged / Overdue
             </span>
-            <ShieldAlert className="h-4 w-4 text-rose-400" />
+            <ShieldAlert className="h-4 w-4 shrink-0 text-rose-400" />
           </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-bold tracking-tight text-rose-300">
+          <div className="mt-2.5 flex items-baseline gap-2">
+            <span className="text-2xl font-bold tracking-tight text-rose-300 xl:text-3xl">
               {stats.flaggedCount}
             </span>
-            <span className="text-xs text-amber-300">
+            <span className="text-xs text-amber-300 whitespace-nowrap">
               +{stats.reviewCount} in review
             </span>
           </div>
-          <p className="mt-3 text-xs text-slate-400">
+          <p className="mt-2.5 text-[11px] text-slate-400">
             Blocked from client ROI totals until resolved.
           </p>
         </div>

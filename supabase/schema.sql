@@ -366,6 +366,47 @@ begin
 end;
 $$;
 
+-- 4e. Safe receipt status lookup: strictly scoped to ONE receipt + campaign slug
+-- Never exposes other reps' data or internal audit chatter.
+create or replace function public.get_submission_status_by_receipt(
+  p_slug text,
+  p_receipt_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_result jsonb;
+begin
+  select jsonb_build_object(
+    'receipt_id', d.id,
+    'campaign_name', c.name,
+    'channel', d.channel,
+    'submitted_at', d.submitted_at,
+    'verdict', vr.verdict,
+    'feedback_note', (
+      select a.reason
+      from public.audit_logs a
+      where a.deliverable_id = d.id
+        and a.action in ('REQUEST_REUPLOAD', 'MANUAL_OVERRIDE', 'MANUAL_APPROVE')
+      order by a.timestamp desc
+      limit 1
+    )
+  )
+  into v_result
+  from public.deliverables d
+  join public.campaigns c on c.id = d.campaign_id
+  join public.verification_results vr on vr.deliverable_id = d.id
+  where lower(c.slug) = lower(trim(p_slug))
+    and upper(d.id) = upper(trim(p_receipt_id))
+  limit 1;
+
+  return v_result;
+end;
+$$;
+
 -- Grant execute permissions cleanly
 grant execute on function public.get_public_campaign_by_slug(text) to anon, authenticated;
 grant execute on function public.check_proof_hash_exists(text) to anon, authenticated;
@@ -373,3 +414,4 @@ grant execute on function public.submit_public_deliverable(
   text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, jsonb, jsonb, text, boolean, text
 ) to anon, authenticated;
 grant execute on function public.get_public_share_bundle(text) to anon, authenticated;
+grant execute on function public.get_submission_status_by_receipt(text, text) to anon, authenticated;

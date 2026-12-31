@@ -1,11 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   Check,
   Copy,
+  Download,
   ExternalLink,
   Megaphone,
+  MessageSquare,
   Pencil,
   Plus,
+  QrCode,
   Trash2,
   X,
 } from 'lucide-react';
@@ -32,6 +36,9 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
   const [editing, setEditing] = useState<Campaign | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [qrCampaign, setQrCampaign] = useState<Campaign | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
 
   // Form state
   const [name, setName] = useState('');
@@ -44,6 +51,29 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
   const [hashtagsText, setHashtagsText] = useState('');
   const [endsAt, setEndsAt] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const showToast = (message: string) => {
+    setToast(message);
+    window.setTimeout(() => {
+      setToast((prev) => (prev === message ? null : prev));
+    }, 2200);
+  };
+
+  useEffect(() => {
+    if (!qrCampaign) {
+      setQrDataUrl('');
+      return;
+    }
+    const url = `${window.location.origin}/submit/${qrCampaign.slug}`;
+    QRCode.toDataURL(url, {
+      width: 320,
+      margin: 2,
+      color: { dark: '#0B1117', light: '#FFFFFF' },
+      errorCorrectionLevel: 'M',
+    })
+      .then((dataUrl) => setQrDataUrl(dataUrl))
+      .catch(() => setQrDataUrl(''));
+  }, [qrCampaign]);
 
   const openCreate = () => {
     setEditing(null);
@@ -109,35 +139,59 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
         markets,
         key_message: keyMessage.trim(),
         starts_at: editing?.starts_at ?? new Date().toISOString(),
-        ends_at: endsAt ? new Date(`${endsAt}T23:59:00Z`).toISOString() : new Date(Date.now() + 14 * 86400000).toISOString(),
+        ends_at: endsAt
+          ? new Date(`${endsAt}T23:59:00Z`).toISOString()
+          : new Date(Date.now() + 14 * 86400000).toISOString(),
         channel_rules: buildDefaultChannelRules(mentions, hashtags),
       };
 
       await onSaveCampaign(campaign);
       setIsCreating(false);
+      showToast(editing ? 'Campaign Updated' : 'Campaign Created');
     } finally {
       setSaving(false);
     }
   };
 
-  const copyLink = async (path: string, key: string) => {
-    const fullUrl = `${window.location.origin}${path}`;
+  const copyText = async (text: string, key: string, toastLabel: string) => {
     try {
-      await navigator.clipboard.writeText(fullUrl);
+      await navigator.clipboard.writeText(text);
       setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 1800);
+      showToast(toastLabel);
+      window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
-      // ignore clipboard restrictions
+      showToast('Copy blocked by browser');
     }
   };
 
+  const copyWhatsAppBrief = async (c: Campaign) => {
+    const igRules = c.channel_rules.instagram_reel;
+    const url = `${window.location.origin}/submit/${c.slug}`;
+    const mentions = igRules.required_mentions.join(' ') || 'None';
+    const hashtags = igRules.required_hashtags.join(' ') || 'None';
+    const brief = [
+      `*${c.name}* (${c.client})`,
+      ``,
+      `*Key Message:* ${c.key_message}`,
+      `*Required @mentions:* ${mentions}`,
+      `*Required #hashtags:* ${hashtags}`,
+      `*Deadline:* ${formatShortDate(c.ends_at)}`,
+      ``,
+      `*Submit your proof screenshot here:*`,
+      url,
+      ``,
+      `Keep your Receipt ID after submitting.`,
+    ].join('\n');
+    await copyText(brief, `${c.id}-wa`, 'Copied WhatsApp Brief');
+  };
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-white">Active Campaigns & Public Links</h2>
+          <h2 className="text-sm font-semibold text-white">Active Campaigns &amp; Public Links</h2>
           <p className="text-xs text-slate-400">
-            Create campaigns, manage mandatory tags, and share dedicated Rep Submit or Sponsor links.
+            Create campaigns, generate QR codes, copy WhatsApp briefs, and share read-only sponsor links.
           </p>
         </div>
         <button
@@ -154,7 +208,7 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
           <Megaphone className="mx-auto mb-3 h-8 w-8 text-slate-500" />
           <h3 className="text-base font-semibold text-slate-200">No campaigns yet</h3>
           <p className="mt-1 text-xs text-slate-400">
-            Create your first campaign to generate a public Rep Submission link and Client Share portal.
+            Create your first campaign to generate a public Rep Submission link, QR code, and Sponsor portal.
           </p>
           <button
             onClick={openCreate}
@@ -173,28 +227,28 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
             return (
               <div
                 key={c.id}
-                className="flex flex-col justify-between rounded-xl border border-[#1F2D3A] bg-[#111A22] p-5"
+                className="flex flex-col justify-between rounded-xl border border-[#1F2D3A] bg-[#111A22] p-4 sm:p-5"
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono text-[11px] font-semibold text-sky-400">
                           {c.id}
                         </span>
-                        <span className="rounded bg-[#0B1117] border border-[#1F2D3A] px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                        <span className="rounded border border-[#1F2D3A] bg-[#0B1117] px-2 py-0.5 text-[10px] font-medium text-slate-300 whitespace-nowrap">
                           {c.sub_brand}
                         </span>
-                        <span className="text-[11px] text-slate-400">
+                        <span className="text-[11px] text-slate-400 whitespace-nowrap">
                           {c.markets.join(' · ')}
                         </span>
                       </div>
-                      <h3 className="mt-1.5 text-base font-bold text-white">{c.name}</h3>
+                      <h3 className="mt-1.5 truncate text-base font-bold text-white">{c.name}</h3>
                       <p className="text-xs text-slate-400">
                         {c.client} · Due {formatShortDate(c.ends_at)}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <button
                         onClick={() => openEdit(c)}
                         className="rounded-lg border border-[#1F2D3A] p-1.5 text-slate-400 hover:text-white"
@@ -216,7 +270,7 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
                     </div>
                   </div>
 
-                  <p className="mt-3 text-xs leading-relaxed text-slate-300">
+                  <p className="mt-2.5 line-clamp-2 text-xs leading-relaxed text-slate-300">
                     {c.key_message}
                   </p>
 
@@ -224,7 +278,7 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
                     {igRules.required_mentions.map((m) => (
                       <span
                         key={m}
-                        className="rounded bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-300"
+                        className="rounded bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-300 whitespace-nowrap"
                       >
                         {m}
                       </span>
@@ -232,7 +286,7 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
                     {igRules.required_hashtags.map((h) => (
                       <span
                         key={h}
-                        className="rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-300"
+                        className="rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-300 whitespace-nowrap"
                       >
                         {h}
                       </span>
@@ -240,22 +294,47 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
                   </div>
                 </div>
 
-                {/* Public Portal Links */}
-                <div className="mt-4 space-y-2 border-t border-[#1F2D3A] pt-4">
+                {/* Public Portal Links + Quick Distribution Actions */}
+                <div className="mt-4 space-y-2 border-t border-[#1F2D3A] pt-3.5">
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => setQrCampaign(c)}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#1F2D3A] bg-[#0B1117] px-3 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-emerald-500/50 hover:text-white whitespace-nowrap"
+                    >
+                      <QrCode className="h-3.5 w-3.5 text-emerald-400" />
+                      Show QR Code
+                    </button>
+                    <button
+                      onClick={() => void copyWhatsAppBrief(c)}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#1F2D3A] bg-[#0B1117] px-3 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-sky-500/50 hover:text-white whitespace-nowrap"
+                    >
+                      {copiedKey === `${c.id}-wa` ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      ) : (
+                        <MessageSquare className="h-3.5 w-3.5 text-sky-400" />
+                      )}
+                      Copy WhatsApp Brief
+                    </button>
+                  </div>
+
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-[#1F2D3A] bg-[#0B1117] px-3 py-2">
                     <div className="min-w-0">
                       <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                         Public Rep Submit Link
                       </p>
-                      <p className="truncate font-mono text-xs text-emerald-300">
-                        {submitPath}
-                      </p>
+                      <p className="truncate font-mono text-xs text-emerald-300">{submitPath}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       <button
-                        onClick={() => void copyLink(submitPath, `${c.id}-submit`)}
+                        onClick={() =>
+                          void copyText(
+                            `${window.location.origin}${submitPath}`,
+                            `${c.id}-submit`,
+                            'Copied Rep Link'
+                          )
+                        }
                         className="rounded border border-[#1F2D3A] p-1.5 text-slate-300 hover:text-white"
-                        title="Copy link"
+                        title="Copy Rep Link"
                       >
                         {copiedKey === `${c.id}-submit` ? (
                           <Check className="h-3.5 w-3.5 text-emerald-400" />
@@ -278,15 +357,19 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
                       <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                         Read-Only Sponsor Share Link
                       </p>
-                      <p className="truncate font-mono text-xs text-sky-300">
-                        {sharePath}
-                      </p>
+                      <p className="truncate font-mono text-xs text-sky-300">{sharePath}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       <button
-                        onClick={() => void copyLink(sharePath, `${c.id}-share`)}
+                        onClick={() =>
+                          void copyText(
+                            `${window.location.origin}${sharePath}`,
+                            `${c.id}-share`,
+                            'Copied Sponsor Link'
+                          )
+                        }
                         className="rounded border border-[#1F2D3A] p-1.5 text-slate-300 hover:text-white"
-                        title="Copy link"
+                        title="Copy Sponsor Link"
                       >
                         {copiedKey === `${c.id}-share` ? (
                           <Check className="h-3.5 w-3.5 text-emerald-400" />
@@ -307,6 +390,66 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* QR Code Modal */}
+      {qrCampaign && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setQrCampaign(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[#1F2D3A] bg-[#111A22] p-6 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#1F2D3A] pb-3">
+              <h3 className="truncate text-sm font-bold text-white">Rep Submission QR Code</h3>
+              <button
+                onClick={() => setQrCampaign(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-3 text-xs font-semibold text-emerald-300">{qrCampaign.name}</p>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              Scan on any phone camera to open the proof upload form
+            </p>
+            <div className="mx-auto mt-4 flex h-64 w-64 items-center justify-center rounded-xl bg-white p-3">
+              {qrDataUrl ? (
+                <img
+                  src={qrDataUrl}
+                  alt={`QR code for ${qrCampaign.slug}`}
+                  className="h-full w-full"
+                />
+              ) : (
+                <span className="text-xs text-slate-500">Generating QR…</span>
+              )}
+            </div>
+            <p className="mt-3 break-all font-mono text-[10px] text-slate-400">
+              {`${window.location.origin}/submit/${qrCampaign.slug}`}
+            </p>
+            <div className="mt-4 flex gap-2">
+              {qrDataUrl && (
+                <a
+                  href={qrDataUrl}
+                  download={`lemtrack-qr-${qrCampaign.slug}.png`}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download PNG
+                </a>
+              )}
+              <button
+                onClick={() => void copyWhatsAppBrief(qrCampaign)}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#1F2D3A] bg-[#0B1117] px-3 py-2 text-xs font-semibold text-slate-200 hover:border-sky-500/50"
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-sky-400" />
+                Copy Brief
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -473,6 +616,14 @@ export const CampaignsManager: React.FC<CampaignsManagerProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Copy Confirmation Toast */}
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-[70] flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-[#111A22] px-4 py-2.5 text-xs font-semibold text-emerald-300 shadow-2xl">
+          <Check className="h-4 w-4 text-emerald-400" />
+          {toast}
         </div>
       )}
     </div>

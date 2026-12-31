@@ -151,3 +151,12 @@ export interface PublicShareBundle {
   total_scheduled: number;
   verified_deliverables: PublicShareDeliverable[];
 }
+
+export interface ReceiptStatusResult {
+  receipt_id: string;
+  campaign_name: string;
+  channel: Channel;
+  submitted_at: string;
+  verdict: Verdict;
+  feedback_note: string | null;
+}

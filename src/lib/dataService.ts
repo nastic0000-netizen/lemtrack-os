@@ -4,6 +4,7 @@ import type {
   CreatorRep,
   Deliverable,
   PublicShareBundle,
+  ReceiptStatusResult,
   VerificationResult,
 } from '../types';
 import {
@@ -306,4 +307,48 @@ export async function fetchPublicShareBundle(
   });
   if (error || !data) return null;
   return data as PublicShareBundle;
+}
+
+export async function fetchSubmissionStatusByReceipt(
+  slug: string,
+  receiptId: string
+): Promise<ReceiptStatusResult | null> {
+  const cleanReceipt = receiptId.trim().toUpperCase();
+  if (!cleanReceipt) return null;
+
+  if (!IS_LIVE_CLOUD || !supabase) {
+    const local = loadLocalDataset();
+    const campaign = local.campaigns.find(
+      (c) => c.slug.toLowerCase() === slug.trim().toLowerCase()
+    );
+    if (!campaign) return null;
+    const deliverable = local.deliverables.find(
+      (d) =>
+        d.campaign_id === campaign.id &&
+        d.id.toUpperCase() === cleanReceipt
+    );
+    if (!deliverable) return null;
+    const result = local.resultsById[deliverable.id];
+    const feedback = result?.audit_log.find(
+      (a) =>
+        a.action === 'REQUEST_REUPLOAD' ||
+        a.action === 'MANUAL_OVERRIDE' ||
+        a.action === 'MANUAL_APPROVE'
+    );
+    return {
+      receipt_id: deliverable.id,
+      campaign_name: campaign.name,
+      channel: deliverable.channel,
+      submitted_at: deliverable.submitted_at || deliverable.due_at,
+      verdict: result?.verdict ?? 'NEEDS_REVIEW',
+      feedback_note: feedback?.reason ?? null,
+    };
+  }
+
+  const { data, error } = await supabase.rpc('get_submission_status_by_receipt', {
+    p_slug: slug.trim(),
+    p_receipt_id: cleanReceipt,
+  });
+  if (error || !data) return null;
+  return data as ReceiptStatusResult;
 }

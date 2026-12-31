@@ -84,6 +84,32 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
       .sort((a, b) => b.reach - a.reach)
       .slice(0, 5);
 
+    // Verified Delivery Sign-Off counts per rep / campus
+    const signOffMap: Record<
+      string,
+      { name: string; handle: string; campus: string; verified: number; total: number }
+    > = {};
+    for (const d of deliverables) {
+      const cr = creatorsById[d.creator_id];
+      if (!cr) continue;
+      if (!signOffMap[cr.id]) {
+        signOffMap[cr.id] = {
+          name: cr.name,
+          handle: cr.handle,
+          campus: cr.campus !== 'N/A' ? cr.campus : cr.market,
+          verified: 0,
+          total: 0,
+        };
+      }
+      signOffMap[cr.id].total += 1;
+      if (resultsById[d.id]?.verdict === 'VERIFIED') {
+        signOffMap[cr.id].verified += 1;
+      }
+    }
+    const signOffRows = Object.values(signOffMap).sort(
+      (a, b) => b.verified - a.verified || b.total - a.total
+    );
+
     return {
       total,
       verifiedCount: verified.length,
@@ -95,6 +121,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
       sent,
       campusLeaderboard,
       topCreators,
+      signOffRows,
     };
   }, [deliverables, creatorsById, resultsById]);
 
@@ -329,6 +356,65 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
               Double down on short-form TikTok and IG Reel formats featuring bio/promo codes, which drove the highest verified engagement rates across UG Legon and regional markets.
             </li>
           </ul>
+        </section>
+
+        {/* Verified Delivery Sign-Off (zero fee/rate columns) */}
+        <section className="print-card print-break-before rounded-lg border border-[#1F2D3A] bg-[#0B1117] p-4">
+          <h2 className="print-text-dark mb-1 text-xs font-bold uppercase tracking-wider text-slate-400">
+            6. Verified Delivery Sign-Off
+          </h2>
+          <p className="print-text-muted mb-3 text-[11px] text-slate-400">
+            Confirmed deliverable counts per creator / campus rep. Zero fee, rate, or financial figures included.
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="print-border border-b border-[#1F2D3A] text-[10px] uppercase tracking-wider text-slate-400">
+                  <th className="py-2 pr-3">Creator / Rep</th>
+                  <th className="px-3 py-2">Campus / Market</th>
+                  <th className="px-3 py-2 text-right">Verified</th>
+                  <th className="py-2 pl-3 text-right">Completion</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1F2D3A]">
+                {report.signOffRows.map((row) => {
+                  const pct = row.total > 0 ? Math.round((row.verified / row.total) * 100) : 0;
+                  return (
+                    <tr key={row.handle}>
+                      <td className="print-text-dark py-2 pr-3 font-medium text-slate-100">
+                        {row.name}{' '}
+                        <span className="print-text-muted text-slate-400">{row.handle}</span>
+                      </td>
+                      <td className="print-text-muted px-3 py-2 text-slate-300">{row.campus}</td>
+                      <td className="print-text-dark px-3 py-2 text-right font-mono font-semibold text-emerald-400">
+                        {row.verified}/{row.total}
+                      </td>
+                      <td className="print-text-muted py-2 pl-3 text-right font-mono text-slate-300">
+                        {pct}%
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="print-border mt-6 grid grid-cols-1 gap-6 border-t border-[#1F2D3A] pt-5 sm:grid-cols-2">
+            <div>
+              <p className="print-text-muted text-[10px] uppercase tracking-wider text-slate-500">
+                Agency Ops Sign-Off
+              </p>
+              <div className="print-border mt-8 border-b border-slate-600" />
+              <p className="print-text-muted mt-1 text-[11px] text-slate-400">Name · Role · Date</p>
+            </div>
+            <div>
+              <p className="print-text-muted text-[10px] uppercase tracking-wider text-slate-500">
+                Sponsor / Brand Confirmation
+              </p>
+              <div className="print-border mt-8 border-b border-slate-600" />
+              <p className="print-text-muted mt-1 text-[11px] text-slate-400">Name · Title · Date</p>
+            </div>
+          </div>
         </section>
 
         <footer className="print-border border-t border-[#1F2D3A] pt-4 text-center text-[10px] text-slate-500">

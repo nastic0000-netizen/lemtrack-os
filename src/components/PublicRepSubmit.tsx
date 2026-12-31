@@ -5,6 +5,8 @@ import {
   CheckCircle2,
   Fingerprint,
   Loader2,
+  RefreshCw,
+  Search,
   Send,
   ShieldCheck,
 } from 'lucide-react';
@@ -15,23 +17,42 @@ import type {
   Deliverable,
   Market,
   Platform,
+  ReceiptStatusResult,
   Verdict,
 } from '../types';
-import { CHANNEL_LABELS } from '../lib/format';
+import { CHANNEL_LABELS, formatDateTime } from '../lib/format';
 import { computeFileSha256, computeTextSha256 } from '../lib/verifyDeterministic';
 import { runHybridVerification } from '../lib/verifyClient';
 import {
   checkProofHashDuplicate,
   fetchPublicCampaignBySlug,
+  fetchSubmissionStatusByReceipt,
   loadLocalDataset,
   saveLocalDataset,
   uploadProofImageCloud,
 } from '../lib/dataService';
-import { createThumbnailDataUrl, fileToBase64 } from '../lib/imageUtils';
+import {
+  createThumbnailWithStats,
+  fileToBase64,
+  formatBytes,
+} from '../lib/imageUtils';
 import { IS_LIVE_CLOUD, supabase } from '../lib/supabase';
+import { VerdictBadge } from './StatusBadges';
 
 interface PublicRepSubmitProps {
   campaignSlug: string;
+}
+
+interface DraftPayload {
+  repName: string;
+  repHandle: string;
+  campus: Campus;
+  market: Market;
+  channel: Channel;
+  postUrl: string;
+  caption: string;
+  notes: string;
+  campusCode: string;
 }
 
 function channelToPlatform(ch: Channel): Platform {
@@ -43,23 +64,42 @@ function channelToPlatform(ch: Channel): Platform {
 }
 
 export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }) => {
+  const draftKey = `lemtrack_draft_${campaignSlug.toLowerCase()}`;
+
+  const [tab, setTab] = useState<'submit' | 'status'>('submit');
   const [campaign, setCampaign] = useState<Campaign | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const [repName, setRepName] = useState('');
-  const [repHandle, setRepHandle] = useState('');
-  const [campus, setCampus] = useState<Campus>('UG Legon');
-  const [market, setMarket] = useState<Market>('GH');
-  const [channel, setChannel] = useState<Channel>('instagram_reel');
-  const [postUrl, setPostUrl] = useState('');
-  const [caption, setCaption] = useState('');
-  const [notes, setNotes] = useState('');
-  const [campusCode, setCampusCode] = useState('');
+  // Load saved draft immediately
+  const readDraft = (): Partial<DraftPayload> => {
+    try {
+      const raw = localStorage.getItem(draftKey);
+      return raw ? (JSON.parse(raw) as Partial<DraftPayload>) : {};
+    } catch {
+      return {};
+    }
+  };
+  const initialDraft = readDraft();
+
+  const [repName, setRepName] = useState(initialDraft.repName ?? '');
+  const [repHandle, setRepHandle] = useState(initialDraft.repHandle ?? '');
+  const [campus, setCampus] = useState<Campus>(initialDraft.campus ?? 'UG Legon');
+  const [market, setMarket] = useState<Market>(initialDraft.market ?? 'GH');
+  const [channel, setChannel] = useState<Channel>(initialDraft.channel ?? 'instagram_reel');
+  const [postUrl, setPostUrl] = useState(initialDraft.postUrl ?? '');
+  const [caption, setCaption] = useState(initialDraft.caption ?? '');
+  const [notes, setNotes] = useState(initialDraft.notes ?? '');
+  const [campusCode, setCampusCode] = useState(initialDraft.campusCode ?? '');
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileName, setFileName] = useState('');
   const [fileHash, setFileHash] = useState('');
   const [previewUrl, setPreviewUrl] = useState<string | undefined>(undefined);
+  const [compressionStats, setCompressionStats] = useState<{
+    original: number;
+    compressed: number;
+  } | null>(null);
   const [isDuplicateHash, setIsDuplicateHash] = useState(false);
   const [hashing, setHashing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -70,6 +110,12 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
     verdict: Verdict;
     campaignName: string;
   } | null>(null);
+
+  // Receipt Status Lookup state
+  const [lookupId, setLookupId] = useState('');
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupResult, setLookupResult] = useState<ReceiptStatusResult | null>(null);
+  const [lookupError, setLookupError] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -86,6 +132,29 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
     };
   }, [campaignSlug]);
 
+  // Auto-save form draft to localStorage
+  useEffect(() => {
+    if (receipt) return;
+    if (!repName && !repHandle && !postUrl && !caption && !notes) return;
+    const payload: DraftPayload = {
+      repName,
+      repHandle,
+      campus,
+      market,
+      channel,
+      postUrl,
+      caption,
+      notes,
+      campusCode,
+    };
+    try {
+      localStorage.setItem(draftKey, JSON.stringify(payload));
+      setDraftSavedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    } catch {
+      // ignore storage errors
+    }
+  }, [draftKey, receipt, repName, repHandle, campus, market, channel, postUrl, caption, notes, campusCode]);
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -93,22 +162,28 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
     setFileName(file.name);
     setHashing(true);
     setIsDuplicateHash(false);
+    setCompressionStats(null);
     try {
       const sha = await computeFileSha256(file);
       setFileHash(sha);
-      const [thumb, dup] = await Promise.all([
-        createThumbnailDataUrl(file),
+      const [compressed, dup] = await Promise.all([
+        createThumbnailWithStats(file, 720, 0.72),
         checkProofHashDuplicate(sha),
       ]);
-      setPreviewUrl(thumb);
+      setPreviewUrl(compressed.dataUrl);
+      if (compressed.dataUrl) {
+        setCompressionStats({
+          original: compressed.originalBytes,
+          compressed: compressed.compressedBytes,
+        });
+      }
       setIsDuplicateHash(dup);
     } finally {
       setHashing(false);
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeSubmit = async () => {
     if (!campaign) return;
     setSubmitting(true);
     setError('');
@@ -172,7 +247,6 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
         'Submitted via Public Rep Portal'
       );
 
-      // Force duplicate flag if cloud RPC detected duplicate hash
       const finalVerdict: Verdict = isDuplicateHash ? 'MISSING_OR_FLAGGED' : result.verdict;
 
       if (IS_LIVE_CLOUD && supabase) {
@@ -229,15 +303,50 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
         saveLocalDataset(dataset);
       }
 
+      try {
+        localStorage.removeItem(draftKey);
+      } catch {
+        // ignore
+      }
+      setDraftSavedAt(null);
       setReceipt({
         id: deliverableId,
         verdict: finalVerdict,
         campaignName: campaign.name,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Submission failed. Please try again.');
+      setError(
+        err instanceof Error
+          ? `${err.message} — your draft is safely saved. Tap Retry to send again.`
+          : 'Network upload failed — your draft is safely saved. Tap Retry to send again.'
+      );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void executeSubmit();
+  };
+
+  const handleLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lookupId.trim()) return;
+    setLookupLoading(true);
+    setLookupError('');
+    setLookupResult(null);
+    try {
+      const res = await fetchSubmissionStatusByReceipt(campaignSlug, lookupId);
+      if (!res) {
+        setLookupError('No submission matched that Receipt ID for this campaign.');
+      } else {
+        setLookupResult(res);
+      }
+    } catch {
+      setLookupError('Unable to reach status service. Check your connection and try again.');
+    } finally {
+      setLookupLoading(false);
     }
   };
 
@@ -266,9 +375,8 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
   const rules = campaign.channel_rules[channel];
 
   return (
-    <div className="min-h-screen bg-[#0B1117] px-4 py-8 text-slate-100">
-      <div className="mx-auto max-w-lg space-y-5">
-        {/* Clean Brand Header (No sidebar, no internal KPIs) */}
+    <div className="min-h-screen bg-[#0B1117] px-4 py-6 text-slate-100 sm:py-8">
+      <div className="mx-auto max-w-lg space-y-4">
         <header className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
@@ -283,60 +391,148 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
           </span>
         </header>
 
-        {receipt ? (
+        {/* Mode Switcher Tabs */}
+        <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#1F2D3A] bg-[#111A22] p-1">
+          <button
+            type="button"
+            onClick={() => setTab('submit')}
+            className={`rounded-lg py-2 text-xs font-semibold transition ${
+              tab === 'submit'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Submit Proof
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('status')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
+              tab === 'status'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Search className="h-3.5 w-3.5" />
+            Check My Submission
+          </button>
+        </div>
+
+        {tab === 'status' ? (
+          <div className="rounded-2xl border border-[#1F2D3A] bg-[#111A22] p-5 sm:p-6">
+            <h2 className="text-base font-bold text-white">Check Submission Status</h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Enter your Receipt ID (e.g., <code className="font-mono text-sky-300">DLV-101</code>) to see your verification status and any reviewer feedback.
+            </p>
+            <form onSubmit={handleLookup} className="mt-4 flex gap-2">
+              <input
+                required
+                value={lookupId}
+                onChange={(e) => setLookupId(e.target.value)}
+                placeholder="DLV-XXXX"
+                className="flex-1 rounded-lg border border-[#1F2D3A] bg-[#0B1117] px-3 py-2.5 font-mono text-sm uppercase text-white outline-none focus:border-emerald-500"
+              />
+              <button
+                type="submit"
+                disabled={lookupLoading}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+              >
+                {lookupLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Check'}
+              </button>
+            </form>
+
+            {lookupError && (
+              <div className="mt-4 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+                {lookupError}
+              </div>
+            )}
+
+            {lookupResult && (
+              <div className="mt-4 rounded-xl border border-[#1F2D3A] bg-[#0B1117] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-sm font-bold text-sky-400">
+                    {lookupResult.receipt_id}
+                  </span>
+                  <VerdictBadge verdict={lookupResult.verdict} />
+                </div>
+                <p className="text-xs text-slate-300">
+                  {lookupResult.campaign_name} · {CHANNEL_LABELS[lookupResult.channel]}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Submitted: {formatDateTime(lookupResult.submitted_at)}
+                </p>
+                {lookupResult.feedback_note && (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                      Reviewer Note
+                    </span>
+                    <p className="mt-1">{lookupResult.feedback_note}</p>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : receipt ? (
           <div className="rounded-2xl border border-emerald-500/30 bg-[#111A22] p-7 text-center shadow-xl">
             <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" />
             <h1 className="mt-3 text-xl font-bold text-white">Submission Received</h1>
             <p className="mt-1 text-xs text-slate-400">{receipt.campaignName}</p>
 
             <div className="mt-5 rounded-xl border border-[#1F2D3A] bg-[#0B1117] p-4">
-              <p className="text-[10px] uppercase tracking-wider text-slate-500">
-                Receipt ID
-              </p>
+              <p className="text-[10px] uppercase tracking-wider text-slate-500">Receipt ID</p>
               <p className="mt-1 font-mono text-2xl font-extrabold text-emerald-300">
                 {receipt.id}
               </p>
-              <p className="mt-2 text-xs text-slate-300">
-                Initial Status:{' '}
-                <span
-                  className={`font-semibold ${
-                    receipt.verdict === 'VERIFIED'
-                      ? 'text-emerald-400'
-                      : receipt.verdict === 'NEEDS_REVIEW'
-                      ? 'text-amber-400'
-                      : 'text-rose-400'
-                  }`}
-                >
-                  {receipt.verdict.replace(/_/g, ' ')}
-                </span>
-              </p>
+              <div className="mt-2 flex justify-center">
+                <VerdictBadge verdict={receipt.verdict} />
+              </div>
             </div>
 
             <p className="mt-4 text-xs text-slate-400">
-              Screenshot this receipt ID as proof of submission. Your coordinator will notify you if any update is needed.
+              Screenshot this Receipt ID. Use the <strong className="text-slate-200">Check My Submission</strong> tab anytime to check approval status.
             </p>
-            <button
-              onClick={() => {
-                setReceipt(null);
-                setPostUrl('');
-                setCaption('');
-                setNotes('');
-                setSelectedFile(null);
-                setFileName('');
-                setFileHash('');
-                setPreviewUrl(undefined);
-                setIsDuplicateHash(false);
-              }}
-              className="mt-5 w-full rounded-lg border border-[#1F2D3A] bg-[#0B1117] py-2.5 text-xs font-semibold text-white hover:border-emerald-500/50"
-            >
-              Submit Another Deliverable
-            </button>
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+              <button
+                onClick={() => {
+                  setLookupId(receipt.id);
+                  setReceipt(null);
+                  setTab('status');
+                }}
+                className="flex-1 rounded-lg bg-emerald-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+              >
+                Track Receipt Status
+              </button>
+              <button
+                onClick={() => {
+                  setReceipt(null);
+                  setPostUrl('');
+                  setCaption('');
+                  setNotes('');
+                  setSelectedFile(null);
+                  setFileName('');
+                  setFileHash('');
+                  setPreviewUrl(undefined);
+                  setCompressionStats(null);
+                  setIsDuplicateHash(false);
+                }}
+                className="flex-1 rounded-lg border border-[#1F2D3A] bg-[#0B1117] py-2.5 text-xs font-semibold text-white hover:border-emerald-500/50"
+              >
+                Submit Another
+              </button>
+            </div>
           </div>
         ) : (
           <div className="rounded-2xl border border-[#1F2D3A] bg-[#111A22] p-5 sm:p-6">
-            <p className="font-mono text-[10px] uppercase tracking-wider text-emerald-400">
-              {campaign.client} · Proof Upload
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-emerald-400">
+                {campaign.client} · Proof Upload
+              </p>
+              {draftSavedAt && (
+                <span className="text-[10px] text-slate-500">
+                  Draft saved {draftSavedAt}
+                </span>
+              )}
+            </div>
             <h1 className="mt-1 text-xl font-bold text-white">{campaign.name}</h1>
             <p className="mt-2 rounded-lg border border-[#1F2D3A] bg-[#0B1117] p-3 text-xs leading-relaxed text-slate-300">
               <strong className="text-slate-100">Campaign Brief:</strong>{' '}
@@ -366,8 +562,17 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
 
             <form onSubmit={handleSubmit} className="mt-5 space-y-4">
               {error && (
-                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-                  {error}
+                <div className="space-y-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+                  <p>{error}</p>
+                  <button
+                    type="button"
+                    onClick={() => void executeSubmit()}
+                    disabled={submitting}
+                    className="inline-flex items-center gap-1.5 rounded bg-rose-500 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-400"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Retry Upload
+                  </button>
                 </div>
               )}
 
@@ -513,7 +718,7 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
                         {fileName || 'Tap to take photo or pick screenshot'}
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        Instant SHA-256 anti-duplicate check runs locally
+                        Auto-compressed for fast campus upload + SHA-256 check
                       </p>
                     </div>
                   </div>
@@ -525,11 +730,18 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
                   />
                 </label>
 
+                {compressionStats && (
+                  <p className="mt-2 font-mono text-[11px] text-emerald-300">
+                    Compressed: {formatBytes(compressionStats.original)} →{' '}
+                    {formatBytes(compressionStats.compressed)}
+                  </p>
+                )}
+
                 {previewUrl && (
                   <img
                     src={previewUrl}
                     alt="Proof preview"
-                    className="mt-3 max-h-48 w-full rounded-lg border border-[#1F2D3A] object-cover"
+                    className="mt-2 max-h-48 w-full rounded-lg border border-[#1F2D3A] object-cover"
                   />
                 )}
 
@@ -546,7 +758,7 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
                   <div className="mt-2 flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
                     <span>
-                      <strong>Duplicate proof detected.</strong> This exact image was already submitted. Please upload a fresh, unique screenshot to avoid getting flagged.
+                      <strong>Duplicate proof detected.</strong> This exact image was already submitted. Please upload a fresh screenshot to avoid getting flagged.
                     </span>
                   </div>
                 )}
@@ -560,7 +772,7 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
                 {submitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Verifying & Submitting...
+                    Verifying &amp; Submitting...
                   </>
                 ) : (
                   <>
