@@ -288,7 +288,8 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
         [tempDeliverable, ...existingLocal],
         [],
         ocrBase64,
-        'Submitted via Public Rep Portal'
+        'Submitted via Public Rep Portal',
+        'fast'
       );
 
       const finalVerdict: Verdict = isDuplicateHash ? 'MISSING_OR_FLAGGED' : result.verdict;

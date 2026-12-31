@@ -1,8 +1,10 @@
 // Vercel Serverless Function: POST /api/verify
-// Proxies optional OpenRouter (text brief-compliance) & NVIDIA (vision OCR) calls
-// so API keys are NEVER exposed to the browser bundle.
+// Server-side 2-tier AI router (FreeModel OpenAI-compatible gateway + optional
+// NVIDIA vision OCR + OpenRouter secondary fallback).
+// API keys are NEVER exposed to the frontend bundle.
 
 interface VerifyRequestBody {
+  mode?: 'fast' | 'deep';
   deliverable?: {
     id: string;
     channel: string;
@@ -24,6 +26,13 @@ interface AICheckItem {
   criterion: 'brief_aligned' | 'cta_present' | 'brand_safe';
   passed: boolean;
   evidence_quote: string;
+}
+
+interface NormalizedAiResult {
+  ai_checklist: AICheckItem[];
+  sentiment: 'positive' | 'neutral' | 'negative';
+  brand_safety_flag: boolean;
+  modelUsed: string;
 }
 
 const OPENROUTER_FREE_MODELS = [
@@ -90,6 +99,115 @@ function normalizeAiPayload(parsed: Record<string, unknown>): {
   };
 }
 
+function buildCompliancePrompts(
+  textToAnalyze: string,
+  campaignKeyMessage: string,
+  campaignName: string,
+  clientName: string
+) {
+  const systemPrompt =
+    'You are a strict marketing compliance verifier. Return ONLY valid JSON with no markdown. Never invent quotes; quote exact snippets from the submission text.';
+
+  const userPrompt = `Campaign: "${campaignName}" by "${clientName}"
+Key Message: "${campaignKeyMessage}"
+Submission Text: """${textToAnalyze}"""
+
+Return ONLY this JSON shape:
+{
+  "ai_checklist": [
+    { "criterion": "brief_aligned", "passed": boolean, "evidence_quote": "exact quote or explanation" },
+    { "criterion": "cta_present", "passed": boolean, "evidence_quote": "exact quote or explanation" },
+    { "criterion": "brand_safe", "passed": boolean, "evidence_quote": "exact quote or explanation" }
+  ],
+  "sentiment": "positive" | "neutral" | "negative",
+  "brand_safety_flag": boolean
+}`;
+
+  return { systemPrompt, userPrompt };
+}
+
+function buildFreeModelChain(mode: 'fast' | 'deep'): string[] {
+  const fastModel = process.env.FREEMODEL_MODEL_FAST?.trim() || 'gpt-6-luna';
+  const deepModel = process.env.FREEMODEL_MODEL_DEEP?.trim() || 'gpt-6.2-astra';
+  const fallback1 = process.env.FREEMODEL_MODEL_FALLBACK_1?.trim() || 'claude-haiku-5.5';
+  const fallback2 = process.env.FREEMODEL_MODEL_FALLBACK_2?.trim() || 'glm-5.3';
+
+  const primary = mode === 'deep' ? deepModel : fastModel;
+  return Array.from(new Set([primary, fallback1, fallback2].filter(Boolean)));
+}
+
+async function runFreeModelRouter(
+  baseUrl: string,
+  apiKey: string,
+  models: string[],
+  textToAnalyze: string,
+  campaignKeyMessage: string,
+  campaignName: string,
+  clientName: string,
+  proofImageBase64?: string
+): Promise<NormalizedAiResult | null> {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const endpoint = `${cleanBase}/chat/completions`;
+  const { systemPrompt, userPrompt } = buildCompliancePrompts(
+    textToAnalyze,
+    campaignKeyMessage,
+    campaignName,
+    clientName
+  );
+
+  for (const model of models) {
+    try {
+      const userContent = proofImageBase64
+        ? [
+            { type: 'text', text: userPrompt },
+            { type: 'image_url', image_url: { url: proofImageBase64 } },
+          ]
+        : userPrompt;
+
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userContent },
+          ],
+          temperature: 0.1,
+          max_tokens: 450,
+        }),
+      });
+
+      if (!resp.ok) continue;
+
+      const data = (await resp.json()) as {
+        model?: string;
+        choices?: { message?: { content?: string } }[];
+      };
+      const content = data.choices?.[0]?.message?.content;
+      if (!content) continue;
+
+      const parsed = extractJsonObject(content);
+      if (!parsed) continue;
+
+      const normalized = normalizeAiPayload(parsed);
+      if (!normalized) continue;
+
+      return {
+        ...normalized,
+        modelUsed: data.model?.trim() || model,
+      };
+    } catch {
+      continue;
+    }
+  }
+
+  return null;
+}
+
 async function runNvidiaVisionOcr(
   apiKey: string,
   base64Image: string
@@ -139,29 +257,13 @@ async function runOpenRouterCompliance(
   campaignKeyMessage: string,
   campaignName: string,
   clientName: string
-): Promise<{
-  ai_checklist: AICheckItem[];
-  sentiment: 'positive' | 'neutral' | 'negative';
-  brand_safety_flag: boolean;
-  model_used: string;
-} | null> {
-  const systemPrompt =
-    'You are a strict marketing compliance verifier. Return ONLY valid JSON with no markdown. Never invent quotes; quote exact snippets from the submission text.';
-
-  const userPrompt = `Campaign: "${campaignName}" by "${clientName}"
-Key Message: "${campaignKeyMessage}"
-Submission Text: """${textToAnalyze}"""
-
-Return ONLY this JSON shape:
-{
-  "ai_checklist": [
-    { "criterion": "brief_aligned", "passed": boolean, "evidence_quote": "exact quote or explanation" },
-    { "criterion": "cta_present", "passed": boolean, "evidence_quote": "exact quote or explanation" },
-    { "criterion": "brand_safe", "passed": boolean, "evidence_quote": "exact quote or explanation" }
-  ],
-  "sentiment": "positive" | "neutral" | "negative",
-  "brand_safety_flag": boolean
-}`;
+): Promise<NormalizedAiResult | null> {
+  const { systemPrompt, userPrompt } = buildCompliancePrompts(
+    textToAnalyze,
+    campaignKeyMessage,
+    campaignName,
+    clientName
+  );
 
   for (const model of OPENROUTER_FREE_MODELS) {
     try {
@@ -198,7 +300,7 @@ Return ONLY this JSON shape:
       const normalized = normalizeAiPayload(parsed);
       if (!normalized) continue;
 
-      return { ...normalized, model_used: model };
+      return { ...normalized, modelUsed: model };
     } catch {
       continue;
     }
@@ -213,6 +315,7 @@ export default async function handler(req: any, res: any) {
   }
 
   const body: VerifyRequestBody = req.body ?? {};
+  const mode: 'fast' | 'deep' = body.mode === 'deep' ? 'deep' : 'fast';
   const deliverable = body.deliverable;
   const campaign = body.campaign;
 
@@ -220,6 +323,9 @@ export default async function handler(req: any, res: any) {
     return res.status(400).json({ error: 'Missing deliverable or campaign payload.' });
   }
 
+  const freeModelBaseUrl =
+    process.env.FREEMODEL_BASE_URL?.trim() || 'https://freemodel.in/v1';
+  const freeModelKey = process.env.FREEMODEL_API_KEY?.trim();
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
   const nvidiaKey = process.env.NVIDIA_API_KEY?.trim();
 
@@ -239,39 +345,84 @@ export default async function handler(req: any, res: any) {
     .filter(Boolean)
     .join('\n');
 
-  if (!openRouterKey) {
-    return res.status(200).json({
-      fallback: true,
-      reason: 'OPENROUTER_API_KEY not configured — using deterministic local engine.',
-      ocr_text: ocrText,
-      engine_source: usedVision ? 'nvidia_vision_hybrid' : 'deterministic_local',
-    });
+  // Tier 1: FreeModel 2-tier OpenAI-compatible router (fast vs deep)
+  if (freeModelKey) {
+    const modelChain = buildFreeModelChain(mode);
+    // Try with image on deep mode when OCR wasn't already run, then fall back to text-only if gateway rejects vision payloads
+    const fmResult =
+      (await runFreeModelRouter(
+        freeModelBaseUrl,
+        freeModelKey,
+        modelChain,
+        combinedText,
+        campaign.key_message,
+        campaign.name,
+        campaign.client,
+        mode === 'deep' && !usedVision ? deliverable.proof_image_base64 : undefined
+      )) ??
+      (mode === 'deep' && !usedVision && deliverable.proof_image_base64
+        ? await runFreeModelRouter(
+            freeModelBaseUrl,
+            freeModelKey,
+            modelChain,
+            combinedText,
+            campaign.key_message,
+            campaign.name,
+            campaign.client
+          )
+        : null);
+
+    if (fmResult) {
+      return res.status(200).json({
+        fallback: false,
+        routing_mode: mode,
+        ocr_text: ocrText,
+        engine_source: usedVision ? 'nvidia_vision_hybrid' : 'freemodel_hybrid',
+        modelUsed: fmResult.modelUsed,
+        model_used: fmResult.modelUsed,
+        ai_checklist: fmResult.ai_checklist,
+        sentiment: fmResult.sentiment,
+        brand_safety_flag: fmResult.brand_safety_flag,
+      });
+    }
   }
 
-  const aiResult = await runOpenRouterCompliance(
-    openRouterKey,
-    combinedText,
-    campaign.key_message,
-    campaign.name,
-    campaign.client
-  );
+  // Tier 2: Optional OpenRouter fallback
+  if (openRouterKey) {
+    const aiResult = await runOpenRouterCompliance(
+      openRouterKey,
+      combinedText,
+      campaign.key_message,
+      campaign.name,
+      campaign.client
+    );
 
-  if (!aiResult) {
-    return res.status(200).json({
-      fallback: true,
-      reason: 'Upstream free LLM models unavailable or rate-limited — fell back to deterministic local engine.',
-      ocr_text: ocrText,
-      engine_source: 'deterministic_local',
-    });
+    if (aiResult) {
+      return res.status(200).json({
+        fallback: false,
+        routing_mode: mode,
+        ocr_text: ocrText,
+        engine_source: usedVision ? 'nvidia_vision_hybrid' : 'openrouter_hybrid',
+        modelUsed: aiResult.modelUsed,
+        model_used: aiResult.modelUsed,
+        ai_checklist: aiResult.ai_checklist,
+        sentiment: aiResult.sentiment,
+        brand_safety_flag: aiResult.brand_safety_flag,
+      });
+    }
   }
 
+  // Tier 3: Zero-crash deterministic fallback
   return res.status(200).json({
-    fallback: false,
+    fallback: true,
+    routing_mode: mode,
+    reason:
+      !freeModelKey && !openRouterKey
+        ? 'No server AI key configured (FREEMODEL_API_KEY / OPENROUTER_API_KEY) — using deterministic local engine.'
+        : 'Upstream AI providers unavailable or rate-limited — fell back to deterministic local engine.',
     ocr_text: ocrText,
-    engine_source: usedVision ? 'nvidia_vision_hybrid' : 'openrouter_hybrid',
-    model_used: aiResult.model_used,
-    ai_checklist: aiResult.ai_checklist,
-    sentiment: aiResult.sentiment,
-    brand_safety_flag: aiResult.brand_safety_flag,
+    modelUsed: 'deterministic-local',
+    model_used: 'deterministic-local',
+    engine_source: usedVision ? 'nvidia_vision_hybrid' : 'deterministic_local',
   });
 }

@@ -638,10 +638,25 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
                   ))}
                 </div>
 
-                <p className="mt-3 text-[11px] text-slate-500">
-                  Engine: <span className="font-mono text-slate-400">{result.engine_source}</span> · Checked{' '}
-                  {formatDateTime(result.checked_at)}
-                </p>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span>
+                    Engine: <span className="font-mono text-slate-400">{result.engine_source}</span> · Checked{' '}
+                    {formatDateTime(result.checked_at)}
+                  </span>
+                  {result.model_used && result.model_used !== 'deterministic-local' && (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                        result.routing_mode === 'deep'
+                          ? 'border-violet-500/35 bg-violet-500/15 text-violet-300'
+                          : 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+                      }`}
+                    >
+                      <Sparkles className="h-2.5 w-2.5" />
+                      {result.routing_mode === 'deep' ? 'Escalated via' : 'Verified via'}{' '}
+                      {result.model_used}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
           </div>

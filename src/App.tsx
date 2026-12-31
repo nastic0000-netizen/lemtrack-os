@@ -282,7 +282,8 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
       deliverables,
       existingLogs,
       undefined,
-      'Manual re-run of Hybrid Rules + AI check'
+      'Manual deep escalation re-check',
+      'deep'
     );
     await persistVerificationResultCloud(updated, updated.audit_log[0]);
     setResultsById((prev) => ({ ...prev, [deliverableId]: updated }));

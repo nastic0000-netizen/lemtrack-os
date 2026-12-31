@@ -108,7 +108,14 @@ export interface VerificationResult {
   sentiment: Sentiment;
   brand_safety_flag: boolean;
   verdict: Verdict;
-  engine_source: 'deterministic_local' | 'openrouter_hybrid' | 'nvidia_vision_hybrid' | 'manual_override';
+  engine_source:
+    | 'deterministic_local'
+    | 'freemodel_hybrid'
+    | 'openrouter_hybrid'
+    | 'nvidia_vision_hybrid'
+    | 'manual_override';
+  model_used?: string;
+  routing_mode?: 'fast' | 'deep';
   checked_at: string;
   audit_log: AuditLogEntry[];
 }

@@ -15,8 +15,10 @@ import {
 interface ApiVerifyResponse {
   fallback?: boolean;
   reason?: string;
+  routing_mode?: 'fast' | 'deep';
   ocr_text?: string | null;
   engine_source?: VerificationResult['engine_source'];
+  modelUsed?: string;
   model_used?: string;
   ai_checklist?: AICheckItem[];
   sentiment?: Sentiment;
@@ -29,7 +31,8 @@ export async function runHybridVerification(
   allDeliverables: Deliverable[],
   existingAuditLog: AuditLogEntry[] = [],
   proofImageBase64?: string,
-  triggerReason = 'Hybrid rules + AI compliance check executed'
+  triggerReason = 'Hybrid rules + AI compliance check executed',
+  mode: 'fast' | 'deep' = 'fast'
 ): Promise<VerificationResult> {
   const det = runDeterministicChecks(deliverable, campaign, allDeliverables);
   const localAI = runLocalAIFallback(deliverable, campaign);
@@ -38,17 +41,19 @@ export async function runHybridVerification(
   let sentiment = localAI.sentiment;
   let brandSafetyFlag = localAI.brand_safety_flag;
   let engineSource: VerificationResult['engine_source'] = 'deterministic_local';
+  let modelUsed = 'deterministic-local';
   let noteSuffix = 'Local deterministic fallback engine';
 
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 7500);
+    const timeout = setTimeout(() => controller.abort(), mode === 'deep' ? 12000 : 7500);
 
     const response = await fetch('/api/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
+        mode,
         deliverable: {
           id: deliverable.id,
           channel: deliverable.channel,
@@ -75,11 +80,11 @@ export async function runHybridVerification(
         aiChecklist = data.ai_checklist;
         sentiment = data.sentiment ?? localAI.sentiment;
         brandSafetyFlag = Boolean(data.brand_safety_flag);
-        engineSource = data.engine_source ?? 'openrouter_hybrid';
-        noteSuffix = data.model_used
-          ? `Serverless AI (${data.model_used})`
-          : 'Serverless AI proxy';
+        engineSource = data.engine_source ?? 'freemodel_hybrid';
+        modelUsed = data.modelUsed ?? data.model_used ?? 'unknown-model';
+        noteSuffix = `${mode === 'deep' ? 'Escalated' : 'Verified'} via ${modelUsed}`;
       } else if (data.reason) {
+        modelUsed = data.modelUsed ?? data.model_used ?? 'deterministic-local';
         noteSuffix = data.reason;
       }
     }
@@ -108,6 +113,8 @@ export async function runHybridVerification(
     brand_safety_flag: brandSafetyFlag,
     verdict,
     engine_source: engineSource,
+    model_used: modelUsed,
+    routing_mode: mode,
     checked_at: new Date().toISOString(),
     audit_log: [newEntry, ...existingAuditLog],
   };
