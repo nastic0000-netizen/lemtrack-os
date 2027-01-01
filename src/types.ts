@@ -40,8 +40,11 @@ export interface HandleVisibilityCheck {
 
 export interface ExtractedMetrics {
   views: number | null;
+  reach?: number | null;
+  impressions?: number | null;
   likes: number | null;
   comments: number | null;
+  shares?: number | null;
   raw_evidence: string | null;
 }
 

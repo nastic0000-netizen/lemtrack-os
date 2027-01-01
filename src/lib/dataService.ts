@@ -250,6 +250,19 @@ export async function persistVerificationResultCloud(
   }
 }
 
+export async function updateDeliverableMetricsCloud(
+  deliverableId: string,
+  patch: Partial<Pick<Deliverable, 'reach' | 'impressions' | 'likes' | 'comments' | 'shares'>>
+): Promise<void> {
+  if (Object.keys(patch).length === 0) return;
+  if (!IS_LIVE_CLOUD || !supabase) return;
+  const { error } = await supabase
+    .from('deliverables')
+    .update(patch)
+    .eq('id', deliverableId);
+  if (error) throw error;
+}
+
 export async function uploadProofImageCloud(
   file: File,
   campaignSlug: string,

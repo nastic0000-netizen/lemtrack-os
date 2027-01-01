@@ -14,6 +14,7 @@ import type {
 import {
   buildNextPostTip,
   computeDeterministicVerdict,
+  parseMetricsFromText,
   runDeterministicChecks,
   runLocalAIFallback,
 } from './verifyDeterministic';
@@ -214,6 +215,23 @@ export async function runHybridVerification(
       brandSafetyFlag = Boolean(chosenPass.brand_safety_flag);
       recommendedVerdict =
         chosenPass.metadata?.recommended_verdict ?? chosenPass.recommended_verdict;
+      const aiExtracted =
+        chosenPass.metadata?.extracted_metrics ??
+        chosenPass.extracted_metrics ??
+        localAI.metadata.extracted_metrics;
+      const textParsed = parseMetricsFromText(
+        `${deliverable.caption}\n${deliverable.transcript_or_notes}`
+      );
+      const mergedViews = aiExtracted?.views ?? textParsed.views ?? null;
+      const mergedMetrics: ExtractedMetrics = {
+        views: mergedViews,
+        reach: aiExtracted?.reach ?? textParsed.reach ?? mergedViews,
+        impressions: aiExtracted?.impressions ?? textParsed.impressions ?? mergedViews,
+        likes: aiExtracted?.likes ?? textParsed.likes ?? null,
+        comments: aiExtracted?.comments ?? textParsed.comments ?? null,
+        shares: aiExtracted?.shares ?? textParsed.shares ?? null,
+        raw_evidence: aiExtracted?.raw_evidence ?? textParsed.raw_evidence ?? null,
+      };
       metadata = {
         live_proof_check:
           chosenPass.metadata?.live_proof_check ??
@@ -223,10 +241,7 @@ export async function runHybridVerification(
           chosenPass.metadata?.handle_visibility_check ??
           chosenPass.handle_visibility_check ??
           localAI.metadata.handle_visibility_check,
-        extracted_metrics:
-          chosenPass.metadata?.extracted_metrics ??
-          chosenPass.extracted_metrics ??
-          localAI.metadata.extracted_metrics,
+        extracted_metrics: mergedMetrics,
         confidence_score:
           chosenPass.metadata?.confidence_score ??
           chosenPass.confidence_score ??

@@ -48,8 +48,11 @@ interface HandleVisibilityCheck {
 
 interface ExtractedMetrics {
   views: number | null;
+  reach: number | null;
+  impressions: number | null;
   likes: number | null;
   comments: number | null;
+  shares: number | null;
   raw_evidence: string | null;
 }
 
@@ -292,15 +295,21 @@ function normalizeAiPayload(
         : 'No clear creator handle visible in proof image.'),
   };
 
-  // extracted_metrics
+  // extracted_metrics (from screenshot OCR AND caption/transcript/field notes)
   const rawMetrics =
     parsed.extracted_metrics && typeof parsed.extracted_metrics === 'object'
       ? (parsed.extracted_metrics as Record<string, unknown>)
       : {};
+  const viewsVal = parseNullableCount(rawMetrics.views);
+  const reachVal = parseNullableCount(rawMetrics.reach) ?? viewsVal;
+  const impressionsVal = parseNullableCount(rawMetrics.impressions) ?? viewsVal;
   const extractedMetrics: ExtractedMetrics = {
-    views: parseNullableCount(rawMetrics.views),
+    views: viewsVal,
+    reach: reachVal,
+    impressions: impressionsVal,
     likes: parseNullableCount(rawMetrics.likes),
     comments: parseNullableCount(rawMetrics.comments),
+    shares: parseNullableCount(rawMetrics.shares),
     raw_evidence:
       typeof rawMetrics.raw_evidence === 'string' && rawMetrics.raw_evidence.trim()
         ? rawMetrics.raw_evidence.trim().slice(0, 180)
@@ -407,7 +416,7 @@ function buildCompliancePrompts(
     '- proof_relevant: FAIL ONLY if the image is completely unrelated to the campaign/brand, blank, corrupted, or unreadable. Otherwise PASS.',
     '- live_proof_check: Use "live_screenshot" when implicit or explicit platform UI cues are visible, "raw_flyer" only when it looks strictly like an unposted raw design file, or "unclear" if ambiguous.',
     '- handle_visibility_check: Set "matched", "mismatch", or "unconfirmed" (never hard-fail for unconfirmed).',
-    '- extracted_metrics: OCR clearly visible integer view/like/comment counts (expand 1.2K -> 1200). Use null when absent.',
+    '- extracted_metrics: Extract integer counts for views, reach, impressions, likes, comments, and shares from BOTH the screenshot image AND the caption/transcript/field notes (expand 1.2K -> 1200; e.g. "94 views" => views: 94, reach: 94, impressions: 94 when separate reach/impressions are not stated). Use null when absent.',
     '- recommended_verdict:',
     '  - "VERIFIED": genuine, brand-safe execution clearly aligned with the campaign (minor missing CTA/link/tag is still VERIFIED).',
     '  - "NEEDS_REVIEW": ambiguous proof, likely raw unposted flyer, unclear/conflicting handle, or low confidence.',
@@ -447,9 +456,12 @@ First infer overall campaign intent and proof authenticity, then return ONLY thi
   },
   "extracted_metrics": {
     "views": number | null,
+    "reach": number | null,
+    "impressions": number | null,
     "likes": number | null,
     "comments": number | null,
-    "raw_evidence": "exact visible counter text or null"
+    "shares": number | null,
+    "raw_evidence": "exact visible counter text or snippet from notes/caption, or null"
   },
   "next_post_tip": "friendly 1-sentence coaching tip or null",
   "sentiment": "positive" | "neutral" | "negative",

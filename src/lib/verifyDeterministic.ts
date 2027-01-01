@@ -4,6 +4,7 @@ import type {
   Channel,
   Deliverable,
   DeterministicCheck,
+  ExtractedMetrics,
   Sentiment,
   Verdict,
   VerificationMetadata,
@@ -406,6 +407,91 @@ function extractBestSentence(text: string, keywords: string[]): string {
   return chosen.length > 140 ? `${chosen.slice(0, 137)}…` : chosen;
 }
 
+function expandShorthandCount(numStr: string, suffix?: string): number | null {
+  const cleaned = numStr.replace(/,/g, '');
+  const n = parseFloat(cleaned);
+  if (!Number.isFinite(n) || n < 0) return null;
+  const s = (suffix ?? '').toLowerCase();
+  if (s === 'm') return Math.round(n * 1_000_000);
+  if (s === 'k') return Math.round(n * 1_000);
+  return Math.round(n);
+}
+
+/**
+ * Deterministic regex extractor for metrics mentioned in caption / transcript / field notes
+ * (e.g. "94 views", "1.2K reach", "340 impressions", "18 likes", "5 comments", "4 shares").
+ */
+export function parseMetricsFromText(text: string): ExtractedMetrics {
+  const src = text || '';
+  const evidence: string[] = [];
+
+  const matchMetric = (pattern: RegExp): number | null => {
+    const m = src.match(pattern);
+    if (!m) return null;
+    const val = expandShorthandCount(m[1], m[2]);
+    if (val !== null) evidence.push(m[0].trim());
+    return val;
+  };
+
+  const views = matchMetric(/(\d+(?:,\d{3})*(?:\.\d+)?)\s*([kKmM])?\s*(?:views?|plays?)\b/i);
+  const reachRaw = matchMetric(/(\d+(?:,\d{3})*(?:\.\d+)?)\s*([kKmM])?\s*(?:reach|reached|accounts?\s+reached)\b/i);
+  const impRaw = matchMetric(/(\d+(?:,\d{3})*(?:\.\d+)?)\s*([kKmM])?\s*impressions?\b/i);
+  const likes = matchMetric(/(\d+(?:,\d{3})*(?:\.\d+)?)\s*([kKmM])?\s*likes?\b/i);
+  const comments = matchMetric(/(\d+(?:,\d{3})*(?:\.\d+)?)\s*([kKmM])?\s*comments?\b/i);
+  const shares = matchMetric(/(\d+(?:,\d{3})*(?:\.\d+)?)\s*([kKmM])?\s*(?:shares?|reposts?|retweets?|saves?)\b/i);
+
+  return {
+    views,
+    reach: reachRaw ?? views,
+    impressions: impRaw ?? views,
+    likes,
+    comments,
+    shares,
+    raw_evidence: evidence.length > 0 ? evidence.join(', ').slice(0, 180) : null,
+  };
+}
+
+export interface DeliverableMetricsPatch {
+  reach?: number;
+  impressions?: number;
+  likes?: number;
+  comments?: number;
+  shares?: number;
+}
+
+/**
+ * Fill-only-when-zero guard: returns ONLY fields where the deliverable currently has `0`
+ * and extracted metrics provide a positive integer. Never overwrites non-zero audited numbers.
+ */
+export function buildFillZeroMetricsPatch(
+  deliverable: Pick<Deliverable, 'reach' | 'impressions' | 'likes' | 'comments' | 'shares'>,
+  extracted?: ExtractedMetrics
+): DeliverableMetricsPatch {
+  if (!extracted) return {};
+  const patch: DeliverableMetricsPatch = {};
+
+  const reachCandidate = extracted.reach ?? extracted.views ?? null;
+  const impCandidate = extracted.impressions ?? extracted.views ?? null;
+
+  if ((deliverable.reach ?? 0) === 0 && typeof reachCandidate === 'number' && reachCandidate > 0) {
+    patch.reach = Math.round(reachCandidate);
+  }
+  if ((deliverable.impressions ?? 0) === 0 && typeof impCandidate === 'number' && impCandidate > 0) {
+    patch.impressions = Math.round(impCandidate);
+  }
+  if ((deliverable.likes ?? 0) === 0 && typeof extracted.likes === 'number' && extracted.likes > 0) {
+    patch.likes = Math.round(extracted.likes);
+  }
+  if ((deliverable.comments ?? 0) === 0 && typeof extracted.comments === 'number' && extracted.comments > 0) {
+    patch.comments = Math.round(extracted.comments);
+  }
+  if ((deliverable.shares ?? 0) === 0 && typeof extracted.shares === 'number' && extracted.shares > 0) {
+    patch.shares = Math.round(extracted.shares);
+  }
+
+  return patch;
+}
+
 export function runLocalAIFallback(
   deliverable: Deliverable,
   campaign: Campaign
@@ -526,12 +612,7 @@ export function runLocalAIFallback(
       visible_handle: null,
       note: 'Local fallback cannot read creator handle inside image.',
     },
-    extracted_metrics: {
-      views: null,
-      likes: null,
-      comments: null,
-      raw_evidence: null,
-    },
+    extracted_metrics: parseMetricsFromText(text),
     confidence_score: hasProofVisual ? 62 : 50,
     summary: brandSafe
       ? briefAligned

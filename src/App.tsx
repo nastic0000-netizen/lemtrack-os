@@ -37,10 +37,12 @@ import {
   persistVerificationResultCloud,
   resetLocalDemo,
   saveLocalDataset,
+  updateDeliverableMetricsCloud,
   upsertCampaignCloud,
   upsertCreatorsCloud,
 } from './lib/dataService';
 import { runHybridVerification } from './lib/verifyClient';
+import { buildFillZeroMetricsPatch, parseMetricsFromText } from './lib/verifyDeterministic';
 import { LoginGate } from './components/LoginGate';
 import { PublicRepSubmit } from './components/PublicRepSubmit';
 import { PublicSharePortal } from './components/PublicSharePortal';
@@ -287,6 +289,18 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
     );
     await persistVerificationResultCloud(updated, updated.audit_log[0]);
     setResultsById((prev) => ({ ...prev, [deliverableId]: updated }));
+
+    // Fill-only-when-zero: auto-persist extracted metrics without overwriting non-zero audited numbers
+    const metricsPatch = buildFillZeroMetricsPatch(
+      deliverable,
+      updated.metadata?.extracted_metrics
+    );
+    if (Object.keys(metricsPatch).length > 0) {
+      await updateDeliverableMetricsCloud(deliverableId, metricsPatch);
+      setDeliverables((prev) =>
+        prev.map((d) => (d.id === deliverableId ? { ...d, ...metricsPatch } : d))
+      );
+    }
   };
 
   const handleManualAction = async (
@@ -313,6 +327,38 @@ function AgencyConsole({ onNavigatePath }: AgencyConsoleProps) {
     };
     await persistVerificationResultCloud(updated, entry);
     setResultsById((prev) => ({ ...prev, [deliverableId]: updated }));
+
+    // Fill-only-when-zero on manual approve so Overview VERIFIED REACH updates from OCR/text metrics
+    if (nextVerdict === 'VERIFIED') {
+      const deliverable = deliverables.find((d) => d.id === deliverableId);
+      if (deliverable) {
+        const textParsed = parseMetricsFromText(
+          `${deliverable.caption}\n${deliverable.transcript_or_notes}`
+        );
+        const extracted = current.metadata?.extracted_metrics;
+        const merged = {
+          views: extracted?.views ?? textParsed.views ?? null,
+          reach: extracted?.reach ?? textParsed.reach ?? extracted?.views ?? textParsed.views ?? null,
+          impressions:
+            extracted?.impressions ??
+            textParsed.impressions ??
+            extracted?.views ??
+            textParsed.views ??
+            null,
+          likes: extracted?.likes ?? textParsed.likes ?? null,
+          comments: extracted?.comments ?? textParsed.comments ?? null,
+          shares: extracted?.shares ?? textParsed.shares ?? null,
+          raw_evidence: extracted?.raw_evidence ?? textParsed.raw_evidence ?? null,
+        };
+        const metricsPatch = buildFillZeroMetricsPatch(deliverable, merged);
+        if (Object.keys(metricsPatch).length > 0) {
+          await updateDeliverableMetricsCloud(deliverableId, metricsPatch);
+          setDeliverables((prev) =>
+            prev.map((d) => (d.id === deliverableId ? { ...d, ...metricsPatch } : d))
+          );
+        }
+      }
+    }
   };
 
   const handleBulkAction = async (
