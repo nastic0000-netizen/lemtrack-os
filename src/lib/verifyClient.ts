@@ -22,6 +22,9 @@ interface ApiVerifyResponse {
   reason?: string;
   routing_mode?: 'fast' | 'deep';
   ocr_text?: string | null;
+  image_attached?: boolean;
+  text_only_fallback?: boolean;
+  image_fetch_failed?: boolean;
   engine_source?: VerificationResult['engine_source'];
   modelUsed?: string;
   model_used?: string;
@@ -92,7 +95,25 @@ export async function runHybridVerification(
     if (response.ok) {
       const data = (await response.json()) as ApiVerifyResponse;
       if (!data.fallback && data.ai_checklist && data.ai_checklist.length >= 3) {
-        aiChecklist = data.ai_checklist;
+        const hasProofImage = Boolean(proofImageBase64 || deliverable.proof_image_url);
+        const imageAttached = data.image_attached ?? false;
+        const ranTextOnlyWithImage =
+          hasProofImage && (data.text_only_fallback === true || data.image_attached === false);
+
+        // Guard: never let a text-only fallback falsely hard-fail proof_relevant
+        aiChecklist = ranTextOnlyWithImage
+          ? data.ai_checklist.map((item) =>
+              item.criterion === 'proof_relevant' && !item.passed
+                ? {
+                    ...item,
+                    passed: true,
+                    evidence_quote:
+                      'Proof image is attached, but model ran in text-only fallback — visual relevance check skipped.',
+                  }
+                : item
+            )
+          : data.ai_checklist;
+
         sentiment = data.sentiment ?? localAI.sentiment;
         brandSafetyFlag = Boolean(data.brand_safety_flag);
         metadata = {
@@ -119,7 +140,14 @@ export async function runHybridVerification(
         };
         engineSource = data.engine_source ?? 'freemodel_hybrid';
         modelUsed = data.modelUsed ?? data.model_used ?? 'unknown-model';
-        noteSuffix = `${mode === 'deep' ? 'Escalated' : 'Verified'} via ${modelUsed}`;
+        const imgTag = hasProofImage
+          ? imageAttached
+            ? 'image attached'
+            : data.image_fetch_failed
+            ? 'text-only fallback (image URL fetch failed)'
+            : 'text-only fallback (model skipped image)'
+          : 'no image';
+        noteSuffix = `${mode === 'deep' ? 'Escalated' : 'Verified'} via ${modelUsed} (${imgTag})`;
       } else if (data.reason) {
         modelUsed = data.modelUsed ?? data.model_used ?? 'deterministic-local';
         noteSuffix = data.reason;

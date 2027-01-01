@@ -56,6 +56,8 @@ interface VerificationMetadata {
   confidence_score: number;
   summary: string;
   next_post_tip: string | null;
+  image_attached?: boolean;
+  text_only_fallback?: boolean;
 }
 
 interface NormalizedAiResult {
@@ -111,10 +113,56 @@ function normalizeHandle(raw: string): string {
   return raw.trim().replace(/^@+/, '').toLowerCase();
 }
 
+async function resolveImageToDataUri(rawImage: string): Promise<{
+  dataUri?: string;
+  fetchFailed: boolean;
+}> {
+  const trimmed = rawImage.trim();
+  if (!trimmed) return { dataUri: undefined, fetchFailed: false };
+  if (/^data:image\//i.test(trimmed)) {
+    return { dataUri: trimmed, fetchFailed: false };
+  }
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return { dataUri: undefined, fetchFailed: false };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const resp = await fetch(trimmed, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      return { dataUri: undefined, fetchFailed: true };
+    }
+    const contentTypeHeader = resp.headers.get('content-type') || '';
+    const mimeType = contentTypeHeader.split(';')[0].trim().toLowerCase();
+    if (!mimeType.startsWith('image/')) {
+      return { dataUri: undefined, fetchFailed: true };
+    }
+    const arrayBuffer = await resp.arrayBuffer();
+    // Guard against oversized images (> 6MB raw bytes)
+    if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > 6 * 1024 * 1024) {
+      return { dataUri: undefined, fetchFailed: true };
+    }
+    const base64 = Buffer.from(arrayBuffer).toString('base64');
+    return {
+      dataUri: `data:${mimeType};base64,${base64}`,
+      fetchFailed: false,
+    };
+  } catch {
+    return { dataUri: undefined, fetchFailed: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function normalizeAiPayload(
   parsed: Record<string, unknown>,
   submittedHandle?: string,
-  hasImage = false
+  hasImageSentToModel = false,
+  hasKnownProofImage = false
 ): {
   ai_checklist: AICheckItem[];
   sentiment: 'positive' | 'neutral' | 'negative';
@@ -146,15 +194,27 @@ function normalizeAiPayload(
 
   if (normalized.length < 3) return null;
 
-  // Ensure proof_relevant always exists so downstream hard-flag logic is deterministic
-  if (!normalized.some((c) => c.criterion === 'proof_relevant')) {
+  const textOnlyFallback = hasKnownProofImage && !hasImageSentToModel;
+
+  // Ensure proof_relevant always exists and NEVER hard-fails when image wasn't actually sent to the model
+  const proofRelIdx = normalized.findIndex((c) => c.criterion === 'proof_relevant');
+  if (proofRelIdx < 0) {
     normalized.push({
       criterion: 'proof_relevant',
       passed: true,
-      evidence_quote: hasImage
+      evidence_quote: hasImageSentToModel
         ? 'Attached visual treated as relevant (no explicit relevance failure reported).'
+        : textOnlyFallback
+        ? 'Proof image is attached, but model ran in text-only fallback — visual check skipped.'
         : 'Text-only submission evaluated.',
     });
+  } else if (textOnlyFallback && !normalized[proofRelIdx].passed) {
+    normalized[proofRelIdx] = {
+      criterion: 'proof_relevant',
+      passed: true,
+      evidence_quote:
+        'Proof image is attached, but model ran in text-only fallback — visual check skipped to avoid false flag.',
+    };
   }
 
   const rawSent = String(parsed.sentiment ?? 'neutral').toLowerCase();
@@ -179,17 +239,18 @@ function normalizeAiPayload(
       ? (rawProofType as LiveProofCheck['proof_type'])
       : isLiveScreenshot
       ? 'live_screenshot'
-      : hasImage
+      : hasImageSentToModel
       ? 'unclear'
       : 'unclear';
   const liveProofCheck: LiveProofCheck = {
     is_live_screenshot: proofType === 'live_screenshot' ? true : isLiveScreenshot,
-    proof_type: proofType,
-    evidence:
-      String(rawLive.evidence ?? '').trim().slice(0, 220) ||
-      (hasImage
-        ? 'Could not confirm live platform chrome from image.'
-        : 'No proof image attached.'),
+    proof_type: textOnlyFallback ? 'unclear' : proofType,
+    evidence: textOnlyFallback
+      ? 'Proof image is attached, but model ran in text-only fallback — live screenshot chrome could not be inspected.'
+      : String(rawLive.evidence ?? '').trim().slice(0, 220) ||
+        (hasImageSentToModel
+          ? 'Could not confirm live platform chrome from image.'
+          : 'No proof image attached.'),
   };
 
   // handle_visibility_check
@@ -243,7 +304,7 @@ function normalizeAiPayload(
   const rawConf = Number(parsed.confidence_score);
   const confidenceScore = Number.isFinite(rawConf)
     ? Math.max(0, Math.min(100, Math.round(rawConf)))
-    : hasImage
+    : hasImageSentToModel
     ? 72
     : 60;
 
@@ -268,6 +329,8 @@ function normalizeAiPayload(
       confidence_score: confidenceScore,
       summary,
       next_post_tip: nextPostTip,
+      image_attached: hasImageSentToModel,
+      text_only_fallback: textOnlyFallback,
     },
   };
 }
@@ -381,10 +444,12 @@ async function runFreeModelRouter(
   clientName: string,
   channel: string,
   submittedHandle: string,
-  proofImageBase64?: string
+  proofImageBase64?: string,
+  hasKnownProofImage = false
 ): Promise<NormalizedAiResult | null> {
   const cleanBase = baseUrl.replace(/\/+$/, '');
   const endpoint = `${cleanBase}/chat/completions`;
+  const hasImageSent = Boolean(proofImageBase64);
   const { systemPrompt, userPrompt } = buildCompliancePrompts(
     textToAnalyze,
     campaignKeyMessage,
@@ -392,7 +457,7 @@ async function runFreeModelRouter(
     clientName,
     channel,
     submittedHandle,
-    Boolean(proofImageBase64)
+    hasImageSent
   );
 
   for (const model of models) {
@@ -436,7 +501,8 @@ async function runFreeModelRouter(
       const normalized = normalizeAiPayload(
         parsed,
         submittedHandle,
-        Boolean(proofImageBase64)
+        hasImageSent,
+        hasKnownProofImage || hasImageSent
       );
       if (!normalized) continue;
 
@@ -502,7 +568,8 @@ async function runOpenRouterCompliance(
   campaignName: string,
   clientName: string,
   channel: string,
-  submittedHandle: string
+  submittedHandle: string,
+  hasKnownProofImage = false
 ): Promise<NormalizedAiResult | null> {
   const { systemPrompt, userPrompt } = buildCompliancePrompts(
     textToAnalyze,
@@ -546,7 +613,12 @@ async function runOpenRouterCompliance(
       const parsed = extractJsonObject(content);
       if (!parsed) continue;
 
-      const normalized = normalizeAiPayload(parsed, submittedHandle, false);
+      const normalized = normalizeAiPayload(
+        parsed,
+        submittedHandle,
+        false,
+        hasKnownProofImage
+      );
       if (!normalized) continue;
 
       return { ...normalized, modelUsed: model };
@@ -580,16 +652,21 @@ export default async function handler(req: any, res: any) {
 
   const rawImage =
     deliverable.proof_image_base64?.trim() || deliverable.proof_image_url?.trim() || '';
-  const imageInput =
+  const hasKnownProofImage = Boolean(
     rawImage && (/^data:image\//i.test(rawImage) || /^https?:\/\//i.test(rawImage))
-      ? rawImage
-      : undefined;
+  );
+
+  // Convert external proof_image_url (e.g. Supabase Storage) to a base64 data URI
+  // server-side so vision models that cannot fetch remote URLs still receive real image bytes.
+  const { dataUri: imageDataUri, fetchFailed: imageFetchFailed } = hasKnownProofImage
+    ? await resolveImageToDataUri(rawImage)
+    : { dataUri: undefined, fetchFailed: false };
 
   let ocrText: string | null = null;
   let usedVision = false;
 
-  if (nvidiaKey && imageInput) {
-    ocrText = await runNvidiaVisionOcr(nvidiaKey, imageInput);
+  if (nvidiaKey && imageDataUri) {
+    ocrText = await runNvidiaVisionOcr(nvidiaKey, imageDataUri);
     if (ocrText) usedVision = true;
   }
 
@@ -603,10 +680,25 @@ export default async function handler(req: any, res: any) {
 
   const submittedHandle = deliverable.submitted_handle?.trim() || '';
 
-  // Tier 1: FreeModel 2-tier OpenAI-compatible router (fast vs deep, multimodal when proof image is present)
+  // Tier 1: FreeModel 2-tier OpenAI-compatible router (fast vs deep, multimodal when image bytes are ready)
   if (freeModelKey) {
     const modelChain = buildFreeModelChain(mode);
     const fmResult =
+      (imageDataUri
+        ? await runFreeModelRouter(
+            freeModelBaseUrl,
+            freeModelKey,
+            modelChain,
+            combinedText,
+            campaign.key_message,
+            campaign.name,
+            campaign.client,
+            deliverable.channel,
+            submittedHandle,
+            imageDataUri,
+            true
+          )
+        : null) ??
       (await runFreeModelRouter(
         freeModelBaseUrl,
         freeModelKey,
@@ -617,27 +709,20 @@ export default async function handler(req: any, res: any) {
         campaign.client,
         deliverable.channel,
         submittedHandle,
-        imageInput
-      )) ??
-      (imageInput
-        ? await runFreeModelRouter(
-            freeModelBaseUrl,
-            freeModelKey,
-            modelChain,
-            combinedText,
-            campaign.key_message,
-            campaign.name,
-            campaign.client,
-            deliverable.channel,
-            submittedHandle
-          )
-        : null);
+        undefined,
+        hasKnownProofImage
+      ));
 
     if (fmResult) {
+      const imageAttached = Boolean(fmResult.metadata.image_attached);
+      const textOnlyFallback = Boolean(fmResult.metadata.text_only_fallback);
       return res.status(200).json({
         fallback: false,
         routing_mode: mode,
         ocr_text: ocrText,
+        image_attached: imageAttached,
+        text_only_fallback: textOnlyFallback,
+        image_fetch_failed: imageFetchFailed,
         engine_source: usedVision ? 'nvidia_vision_hybrid' : 'freemodel_hybrid',
         modelUsed: fmResult.modelUsed,
         model_used: fmResult.modelUsed,
@@ -664,14 +749,20 @@ export default async function handler(req: any, res: any) {
       campaign.name,
       campaign.client,
       deliverable.channel,
-      submittedHandle
+      submittedHandle,
+      hasKnownProofImage
     );
 
     if (aiResult) {
+      const imageAttached = Boolean(aiResult.metadata.image_attached);
+      const textOnlyFallback = Boolean(aiResult.metadata.text_only_fallback);
       return res.status(200).json({
         fallback: false,
         routing_mode: mode,
         ocr_text: ocrText,
+        image_attached: imageAttached,
+        text_only_fallback: textOnlyFallback,
+        image_fetch_failed: imageFetchFailed,
         engine_source: usedVision ? 'nvidia_vision_hybrid' : 'openrouter_hybrid',
         modelUsed: aiResult.modelUsed,
         model_used: aiResult.modelUsed,
@@ -693,6 +784,9 @@ export default async function handler(req: any, res: any) {
   return res.status(200).json({
     fallback: true,
     routing_mode: mode,
+    image_attached: false,
+    text_only_fallback: hasKnownProofImage,
+    image_fetch_failed: imageFetchFailed,
     reason:
       !freeModelKey && !openRouterKey
         ? 'No server AI key configured (FREEMODEL_API_KEY / OPENROUTER_API_KEY) — using deterministic local engine.'
