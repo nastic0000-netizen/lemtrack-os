@@ -598,21 +598,35 @@ export function buildNextPostTip(
   return `${prefix} For your next post, try ${tips.slice(0, 2).join(' and ')}.`;
 }
 
+export interface InferenceVerdictOptions {
+  recommendedVerdict?: Verdict;
+  imageAttached?: boolean;
+  requiresScreenshot?: boolean;
+}
+
 /**
- * Flexible, channel-aware deterministic verdict mapping:
- * - Hard flags (MISSING_OR_FLAGGED) ONLY for: duplicate SHA-256 hash, duplicate post URL,
- *   brand-safety violation, unrelated/unreadable image (`proof_relevant === false`),
- *   or missing proof image when `requires_screenshot` is true.
- * - NEEDS_REVIEW for: raw flyer (no live screenshot), handle mismatch/unconfirmed in
- *   AI vision mode, late submission, near-duplicate caption, missing campus check-in/code,
- *   or weak brief alignment.
- * - VERIFIED for clean live posts with minor omissions (missing CTA, link, or secondary tag/mention).
+ * Reasoning-first verdict mapping with objective safety guards:
+ * 1. Hard flags (MISSING_OR_FLAGGED) ALWAYS win for objective failures:
+ *    - Duplicate SHA-256 hash
+ *    - Duplicate post URL
+ *    - Brand-safety violation
+ *    - Unrelated / unreadable image (`proof_relevant === false`)
+ *    - Missing proof image when `requires_screenshot` is true
+ * 2. When no objective hard failure tripped and the AI returned `recommendedVerdict`:
+ *    - Honor `VERIFIED` ONLY when `confidence_score >= 75` AND (if `requiresScreenshot`,
+ *      `imageAttached === true`). Anything below 75 or text-only fallback stays `NEEDS_REVIEW`.
+ *    - Missing `@mentions`, `#hashtags`, links, literal CTAs, and imperfect captions
+ *      NEVER downgrade a valid high-confidence `VERIFIED`.
+ *    - Never let an AI `MISSING_OR_FLAGGED` without an objective hard failure punish a rep
+ *      (downgrade to `NEEDS_REVIEW`).
+ * 3. Without `recommendedVerdict` (pure local fallback), fall back to pragmatic rule checks.
  */
 export function computeDeterministicVerdict(
   det: DeterministicEvalOutput,
   aiChecklist: AICheckItem[],
   brandSafetyFlag: boolean,
-  metadata?: VerificationMetadata
+  metadata?: VerificationMetadata,
+  options?: InferenceVerdictOptions
 ): Verdict {
   const proofRelevantItem = aiChecklist.find((c) => c.criterion === 'proof_relevant');
   const proofIrrelevant = proofRelevantItem !== undefined && !proofRelevantItem.passed;
@@ -625,6 +639,22 @@ export function computeDeterministicVerdict(
     proofIrrelevant
   ) {
     return 'MISSING_OR_FLAGGED';
+  }
+
+  const recommended = options?.recommendedVerdict;
+  if (recommended) {
+    const confidence = metadata?.confidence_score ?? 0;
+    const requiresScreenshot = options?.requiresScreenshot ?? false;
+    const imageAttached = options?.imageAttached ?? false;
+
+    if (recommended === 'VERIFIED') {
+      if (confidence >= 75 && (!requiresScreenshot || imageAttached)) {
+        return 'VERIFIED';
+      }
+      return 'NEEDS_REVIEW';
+    }
+
+    return 'NEEDS_REVIEW';
   }
 
   const briefItem = aiChecklist.find((c) => c.criterion === 'brief_aligned');

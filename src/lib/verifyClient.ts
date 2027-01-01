@@ -7,6 +7,7 @@ import type {
   HandleVisibilityCheck,
   LiveProofCheck,
   Sentiment,
+  Verdict,
   VerificationMetadata,
   VerificationResult,
 } from '../types';
@@ -37,39 +38,33 @@ interface ApiVerifyResponse {
   confidence_score?: number;
   summary?: string;
   next_post_tip?: string | null;
-  metadata?: VerificationMetadata;
+  recommended_verdict?: Verdict;
+  metadata?: VerificationMetadata & {
+    recommended_verdict?: Verdict;
+    image_attached?: boolean;
+    text_only_fallback?: boolean;
+  };
 }
 
-export async function runHybridVerification(
+async function callVerifyApi(
+  runMode: 'fast' | 'deep',
   deliverable: Deliverable,
   campaign: Campaign,
-  allDeliverables: Deliverable[],
-  existingAuditLog: AuditLogEntry[] = [],
-  proofImageBase64?: string,
-  triggerReason = 'Hybrid rules + AI compliance check executed',
-  mode: 'fast' | 'deep' = 'fast'
-): Promise<VerificationResult> {
-  const det = runDeterministicChecks(deliverable, campaign, allDeliverables);
-  const localAI = runLocalAIFallback(deliverable, campaign);
-
-  let aiChecklist = localAI.ai_checklist;
-  let sentiment = localAI.sentiment;
-  let brandSafetyFlag = localAI.brand_safety_flag;
-  let metadata: VerificationMetadata = localAI.metadata;
-  let engineSource: VerificationResult['engine_source'] = 'deterministic_local';
-  let modelUsed = 'deterministic-local';
-  let noteSuffix = 'Local deterministic fallback engine';
-
+  proofImageBase64?: string
+): Promise<ApiVerifyResponse | null> {
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), mode === 'deep' ? 15000 : 9500);
+    const timeout = setTimeout(
+      () => controller.abort(),
+      runMode === 'deep' ? 15000 : 9500
+    );
 
     const response = await fetch('/api/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
-        mode,
+        mode: runMode,
         deliverable: {
           id: deliverable.id,
           channel: deliverable.channel,
@@ -91,73 +86,164 @@ export async function runHybridVerification(
     });
 
     clearTimeout(timeout);
+    if (!response.ok) return null;
+    return (await response.json()) as ApiVerifyResponse;
+  } catch {
+    return null;
+  }
+}
 
-    if (response.ok) {
-      const data = (await response.json()) as ApiVerifyResponse;
-      if (!data.fallback && data.ai_checklist && data.ai_checklist.length >= 3) {
-        const hasProofImage = Boolean(proofImageBase64 || deliverable.proof_image_url);
-        const imageAttached = data.image_attached ?? false;
-        const ranTextOnlyWithImage =
-          hasProofImage && (data.text_only_fallback === true || data.image_attached === false);
+function needsSmartEscalation(
+  data: ApiVerifyResponse,
+  hasHardDeterministicFailure: boolean
+): boolean {
+  if (hasHardDeterministicFailure || data.fallback || !data.ai_checklist) return false;
+  if (data.brand_safety_flag) return false;
+  const proofRelFailed = data.ai_checklist.some(
+    (c) => c.criterion === 'proof_relevant' && !c.passed
+  );
+  if (proofRelFailed) return false;
 
-        // Guard: never let a text-only fallback falsely hard-fail proof_relevant
-        aiChecklist = ranTextOnlyWithImage
-          ? data.ai_checklist.map((item) =>
-              item.criterion === 'proof_relevant' && !item.passed
-                ? {
-                    ...item,
-                    passed: true,
-                    evidence_quote:
-                      'Proof image is attached, but model ran in text-only fallback — visual relevance check skipped.',
-                  }
-                : item
-            )
-          : data.ai_checklist;
+  const confidence =
+    data.metadata?.confidence_score ?? data.confidence_score ?? 0;
+  if (confidence < 75) return true;
 
-        sentiment = data.sentiment ?? localAI.sentiment;
-        brandSafetyFlag = Boolean(data.brand_safety_flag);
-        metadata = {
-          live_proof_check:
-            data.metadata?.live_proof_check ??
-            data.live_proof_check ??
-            localAI.metadata.live_proof_check,
-          handle_visibility_check:
-            data.metadata?.handle_visibility_check ??
-            data.handle_visibility_check ??
-            localAI.metadata.handle_visibility_check,
-          extracted_metrics:
-            data.metadata?.extracted_metrics ??
-            data.extracted_metrics ??
-            localAI.metadata.extracted_metrics,
-          confidence_score:
-            data.metadata?.confidence_score ??
-            data.confidence_score ??
-            localAI.metadata.confidence_score,
-          summary:
-            data.metadata?.summary ?? data.summary ?? localAI.metadata.summary,
-          next_post_tip:
-            data.metadata?.next_post_tip ?? data.next_post_tip ?? null,
-        };
-        engineSource = data.engine_source ?? 'freemodel_hybrid';
-        modelUsed = data.modelUsed ?? data.model_used ?? 'unknown-model';
-        const imgTag = hasProofImage
-          ? imageAttached
-            ? 'image attached'
-            : data.image_fetch_failed
-            ? 'text-only fallback (image URL fetch failed)'
-            : 'text-only fallback (model skipped image)'
-          : 'no image';
-        noteSuffix = `${mode === 'deep' ? 'Escalated' : 'Verified'} via ${modelUsed} (${imgTag})`;
-      } else if (data.reason) {
-        modelUsed = data.modelUsed ?? data.model_used ?? 'deterministic-local';
-        noteSuffix = data.reason;
+  const liveCheck = data.metadata?.live_proof_check ?? data.live_proof_check;
+  const handleCheck =
+    data.metadata?.handle_visibility_check ?? data.handle_visibility_check;
+
+  const rawFlyerOrUnclear =
+    liveCheck?.proof_type === 'raw_flyer' ||
+    (liveCheck?.is_live_screenshot === false && data.image_attached === true);
+  const handleUnconfirmed =
+    handleCheck?.status === 'unconfirmed' || handleCheck?.status === 'mismatch';
+
+  return rawFlyerOrUnclear || handleUnconfirmed;
+}
+
+export async function runHybridVerification(
+  deliverable: Deliverable,
+  campaign: Campaign,
+  allDeliverables: Deliverable[],
+  existingAuditLog: AuditLogEntry[] = [],
+  proofImageBase64?: string,
+  triggerReason = 'Hybrid rules + AI compliance check executed',
+  mode: 'fast' | 'deep' = 'fast'
+): Promise<VerificationResult> {
+  const det = runDeterministicChecks(deliverable, campaign, allDeliverables);
+  const localAI = runLocalAIFallback(deliverable, campaign);
+
+  let aiChecklist = localAI.ai_checklist;
+  let sentiment = localAI.sentiment;
+  let brandSafetyFlag = localAI.brand_safety_flag;
+  let metadata: VerificationMetadata = localAI.metadata;
+  let engineSource: VerificationResult['engine_source'] = 'deterministic_local';
+  let modelUsed = 'deterministic-local';
+  let noteSuffix = 'Local deterministic fallback engine';
+  let recommendedVerdict: Verdict | undefined = undefined;
+  let imageAttached = false;
+  let effectiveMode: 'fast' | 'deep' = mode;
+
+  const hasHardDetFailure =
+    det.mandatory_failed ||
+    det.duplicate_hash_match !== null ||
+    det.duplicate_url_match !== null;
+
+  const firstPass = await callVerifyApi(mode, deliverable, campaign, proofImageBase64);
+
+  if (firstPass) {
+    let chosenPass = firstPass;
+    let autoEscalated = false;
+
+    // Client-triggered smart escalation: keep /api/verify single-pass to avoid Vercel timeouts.
+    // Escalate fast -> deep ONLY when no hard failure tripped and confidence < 75 or signals conflict.
+    if (mode === 'fast' && needsSmartEscalation(firstPass, hasHardDetFailure)) {
+      const deepPass = await callVerifyApi('deep', deliverable, campaign, proofImageBase64);
+      if (deepPass && !deepPass.fallback && deepPass.ai_checklist && deepPass.ai_checklist.length >= 3) {
+        chosenPass = deepPass;
+        autoEscalated = true;
+        effectiveMode = 'deep';
       }
     }
-  } catch {
+
+    if (!chosenPass.fallback && chosenPass.ai_checklist && chosenPass.ai_checklist.length >= 3) {
+      const hasProofImage = Boolean(proofImageBase64 || deliverable.proof_image_url);
+      imageAttached = chosenPass.image_attached ?? false;
+      const ranTextOnlyWithImage =
+        hasProofImage &&
+        (chosenPass.text_only_fallback === true || chosenPass.image_attached === false);
+
+      // Guard: never let a text-only fallback falsely hard-fail proof_relevant
+      aiChecklist = ranTextOnlyWithImage
+        ? chosenPass.ai_checklist.map((item) =>
+            item.criterion === 'proof_relevant' && !item.passed
+              ? {
+                  ...item,
+                  passed: true,
+                  evidence_quote:
+                    'Proof image is attached, but model ran in text-only fallback — visual relevance check skipped.',
+                }
+              : item
+          )
+        : chosenPass.ai_checklist;
+
+      sentiment = chosenPass.sentiment ?? localAI.sentiment;
+      brandSafetyFlag = Boolean(chosenPass.brand_safety_flag);
+      recommendedVerdict =
+        chosenPass.metadata?.recommended_verdict ?? chosenPass.recommended_verdict;
+      metadata = {
+        live_proof_check:
+          chosenPass.metadata?.live_proof_check ??
+          chosenPass.live_proof_check ??
+          localAI.metadata.live_proof_check,
+        handle_visibility_check:
+          chosenPass.metadata?.handle_visibility_check ??
+          chosenPass.handle_visibility_check ??
+          localAI.metadata.handle_visibility_check,
+        extracted_metrics:
+          chosenPass.metadata?.extracted_metrics ??
+          chosenPass.extracted_metrics ??
+          localAI.metadata.extracted_metrics,
+        confidence_score:
+          chosenPass.metadata?.confidence_score ??
+          chosenPass.confidence_score ??
+          localAI.metadata.confidence_score,
+        summary:
+          chosenPass.metadata?.summary ?? chosenPass.summary ?? localAI.metadata.summary,
+        next_post_tip:
+          chosenPass.metadata?.next_post_tip ?? chosenPass.next_post_tip ?? null,
+      };
+      engineSource = chosenPass.engine_source ?? 'freemodel_hybrid';
+      modelUsed = chosenPass.modelUsed ?? chosenPass.model_used ?? 'unknown-model';
+      const imgTag = hasProofImage
+        ? imageAttached
+          ? 'image attached'
+          : chosenPass.image_fetch_failed
+          ? 'text-only fallback (image URL fetch failed)'
+          : 'text-only fallback (model skipped image)'
+        : 'no image';
+      const verb = autoEscalated
+        ? 'Auto-escalated fast → deep'
+        : effectiveMode === 'deep'
+        ? 'Escalated'
+        : 'Verified';
+      noteSuffix = `${verb} via ${modelUsed} (${imgTag})`;
+    } else if (chosenPass.reason) {
+      modelUsed = chosenPass.modelUsed ?? chosenPass.model_used ?? 'deterministic-local';
+      noteSuffix = chosenPass.reason;
+    }
+  } else {
     noteSuffix = 'Offline / local sandbox — deterministic rule fallback used';
   }
 
-  const verdict = computeDeterministicVerdict(det, aiChecklist, brandSafetyFlag, metadata);
+  const requiresScreenshot =
+    campaign.channel_rules[deliverable.channel].requires_screenshot;
+
+  const verdict = computeDeterministicVerdict(det, aiChecklist, brandSafetyFlag, metadata, {
+    recommendedVerdict,
+    imageAttached,
+    requiresScreenshot,
+  });
   const nextPostTip = buildNextPostTip(det, aiChecklist, verdict, metadata);
   metadata = {
     ...metadata,
@@ -184,7 +270,7 @@ export async function runHybridVerification(
     verdict,
     engine_source: engineSource,
     model_used: modelUsed,
-    routing_mode: mode,
+    routing_mode: effectiveMode,
     checked_at: new Date().toISOString(),
     metadata,
     audit_log: [newEntry, ...existingAuditLog],
