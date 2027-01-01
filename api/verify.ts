@@ -12,6 +12,7 @@ interface VerifyRequestBody {
     caption: string;
     transcript_or_notes: string;
     proof_image_base64?: string;
+    proof_image_url?: string;
   };
   campaign?: {
     name: string;
@@ -103,21 +104,30 @@ function buildCompliancePrompts(
   textToAnalyze: string,
   campaignKeyMessage: string,
   campaignName: string,
-  clientName: string
+  clientName: string,
+  hasImage: boolean
 ) {
-  const systemPrompt =
-    'You are a strict marketing compliance verifier. Return ONLY valid JSON with no markdown. Never invent quotes; quote exact snippets from the submission text.';
+  const systemPrompt = [
+    'You are a pragmatic marketing compliance verifier.',
+    'Evaluate the caption AND any visible text/visuals on the uploaded flyer or screenshot together.',
+    'Return ONLY valid JSON with no markdown. Never invent quotes; quote exact snippets from the submission text or visible flyer/screenshot text.',
+    'Guidelines:',
+    '- brief_aligned: PASS if the caption or uploaded flyer/screenshot reasonably supports the campaign topic, event, or brand. Do NOT require literal keyword repetition of every sentence in the brief.',
+    '- cta_present: PASS for promotional event flyers, brand awareness shares, or IG Stories that clearly promote the event, date, venue, or brand — even without a literal verb like "Register" or "Click".',
+    '- brand_safe: PASS unless there is offensive, defamatory, illegal, scammy, or clearly off-brand content.',
+  ].join('\n');
 
   const userPrompt = `Campaign: "${campaignName}" by "${clientName}"
 Key Message: "${campaignKeyMessage}"
 Submission Text: """${textToAnalyze}"""
+Proof Image Attached: ${hasImage ? 'Yes — evaluate the caption AND any visible text/visuals on the uploaded flyer or screenshot together.' : 'No'}
 
 Return ONLY this JSON shape:
 {
   "ai_checklist": [
-    { "criterion": "brief_aligned", "passed": boolean, "evidence_quote": "exact quote or explanation" },
-    { "criterion": "cta_present", "passed": boolean, "evidence_quote": "exact quote or explanation" },
-    { "criterion": "brand_safe", "passed": boolean, "evidence_quote": "exact quote or explanation" }
+    { "criterion": "brief_aligned", "passed": boolean, "evidence_quote": "exact quote from caption or visible flyer/screenshot text" },
+    { "criterion": "cta_present", "passed": boolean, "evidence_quote": "exact quote or brief note of visible promo/event/date cue" },
+    { "criterion": "brand_safe", "passed": boolean, "evidence_quote": "exact quote or safety note" }
   ],
   "sentiment": "positive" | "neutral" | "negative",
   "brand_safety_flag": boolean
@@ -152,7 +162,8 @@ async function runFreeModelRouter(
     textToAnalyze,
     campaignKeyMessage,
     campaignName,
-    clientName
+    clientName,
+    Boolean(proofImageBase64)
   );
 
   for (const model of models) {
@@ -262,7 +273,8 @@ async function runOpenRouterCompliance(
     textToAnalyze,
     campaignKeyMessage,
     campaignName,
-    clientName
+    clientName,
+    false
   );
 
   for (const model of OPENROUTER_FREE_MODELS) {
@@ -329,11 +341,18 @@ export default async function handler(req: any, res: any) {
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
   const nvidiaKey = process.env.NVIDIA_API_KEY?.trim();
 
+  const rawImage =
+    deliverable.proof_image_base64?.trim() || deliverable.proof_image_url?.trim() || '';
+  const imageInput =
+    rawImage && (/^data:image\//i.test(rawImage) || /^https?:\/\//i.test(rawImage))
+      ? rawImage
+      : undefined;
+
   let ocrText: string | null = null;
   let usedVision = false;
 
-  if (nvidiaKey && deliverable.proof_image_base64) {
-    ocrText = await runNvidiaVisionOcr(nvidiaKey, deliverable.proof_image_base64);
+  if (nvidiaKey && imageInput) {
+    ocrText = await runNvidiaVisionOcr(nvidiaKey, imageInput);
     if (ocrText) usedVision = true;
   }
 
@@ -345,10 +364,9 @@ export default async function handler(req: any, res: any) {
     .filter(Boolean)
     .join('\n');
 
-  // Tier 1: FreeModel 2-tier OpenAI-compatible router (fast vs deep)
+  // Tier 1: FreeModel 2-tier OpenAI-compatible router (fast vs deep, multimodal when proof image is present)
   if (freeModelKey) {
     const modelChain = buildFreeModelChain(mode);
-    // Try with image on deep mode when OCR wasn't already run, then fall back to text-only if gateway rejects vision payloads
     const fmResult =
       (await runFreeModelRouter(
         freeModelBaseUrl,
@@ -358,9 +376,9 @@ export default async function handler(req: any, res: any) {
         campaign.key_message,
         campaign.name,
         campaign.client,
-        mode === 'deep' && !usedVision ? deliverable.proof_image_base64 : undefined
+        imageInput
       )) ??
-      (mode === 'deep' && !usedVision && deliverable.proof_image_base64
+      (imageInput
         ? await runFreeModelRouter(
             freeModelBaseUrl,
             freeModelKey,

@@ -187,6 +187,8 @@ export interface ReceiptStatusResult {
   post_url: string;
   caption: string;
   notes: string;
+  failed_deterministic_checks?: DeterministicCheck[];
+  failed_ai_checklist?: AICheckItem[];
 }
 
 export interface ResubmitDeliverableResult {

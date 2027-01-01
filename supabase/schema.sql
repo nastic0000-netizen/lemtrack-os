@@ -433,6 +433,22 @@ begin
         )
       order by a.timestamp desc
       limit 1
+    ),
+    'failed_deterministic_checks', coalesce(
+      (
+        select jsonb_agg(item)
+        from jsonb_array_elements(coalesce(vr.deterministic_checks, '[]'::jsonb)) as item
+        where coalesce((item->>'passed')::boolean, false) = false
+      ),
+      '[]'::jsonb
+    ),
+    'failed_ai_checklist', coalesce(
+      (
+        select jsonb_agg(item)
+        from jsonb_array_elements(coalesce(vr.ai_checklist, '[]'::jsonb)) as item
+        where coalesce((item->>'passed')::boolean, false) = false
+      ),
+      '[]'::jsonb
     )
   )
   into v_result

@@ -428,17 +428,29 @@ export function runLocalAIFallback(
     'make',
     'every',
   ]);
-  const keyTokens = campaign.key_message
+  const keyTokens = `${campaign.name} ${campaign.client} ${campaign.key_message}`
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 4 && !stopWords.has(w));
+  const uniqueKeyTokens = Array.from(new Set(keyTokens));
 
-  const matchedTokens = keyTokens.filter((t) => textLower.includes(t));
-  const briefAligned = matchedTokens.length >= Math.min(2, Math.max(1, keyTokens.length));
+  const matchedTokens = uniqueKeyTokens.filter((t) => textLower.includes(t));
+  const hasProofVisual = Boolean(deliverable.proof_image_url || deliverable.proof_file_hash);
+  // Smarter / more lenient: pass if caption reasonably supports the topic (>=1 keyword) or flyer/story proof is attached with context
+  const briefAligned = matchedTokens.length >= 1 || (hasProofVisual && text.length >= 12);
 
   const ctaMatch = text.match(CTA_PATTERN);
-  const ctaPresent = Boolean(ctaMatch);
+  const promoAwareChannel =
+    deliverable.channel === 'instagram_story' ||
+    deliverable.channel === 'whatsapp_status' ||
+    deliverable.channel === 'campus_activation';
+  const promoSignal =
+    /(ticket|tickets|pass|date|venue|tonight|today|tomorrow|weekend|nov|dec|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|live|campus|event|festival|party|launch|tour|booth|popup|rave|coke|free|now|soon|coming)/i.test(
+      text
+    );
+  const ctaPresent =
+    Boolean(ctaMatch) || (promoAwareChannel && hasProofVisual) || (matchedTokens.length >= 1 && promoSignal);
 
   const unsafeMatch = UNSAFE_PATTERNS.find((re) => re.test(text));
   const brandSafe = !unsafeMatch;
@@ -457,12 +469,16 @@ export function runLocalAIFallback(
   else if (posHits > negHits && posHits >= 1) sentiment = 'positive';
 
   const briefQuote = briefAligned
-    ? extractBestSentence(text, matchedTokens)
-    : `No clear match to campaign message keywords (${keyTokens.slice(0, 4).join(', ')}).`;
+    ? matchedTokens.length > 0
+      ? extractBestSentence(text, matchedTokens)
+      : 'Supporting visual proof / flyer attached for campaign review.'
+    : `No clear match to campaign topic (${uniqueKeyTokens.slice(0, 4).join(', ')}).`;
 
   const ctaQuote = ctaPresent
-    ? extractBestSentence(text, [ctaMatch![0]])
-    : 'No explicit call-to-action, link, or promo code found in submission text.';
+    ? ctaMatch
+      ? extractBestSentence(text, [ctaMatch[0]])
+      : 'Promotional event/brand awareness share detected (implicit promo cue).'
+    : 'No promotional event/brand cue, link, or call-to-action found.';
 
   const safeQuote = brandSafe
     ? text.length > 0

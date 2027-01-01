@@ -61,6 +61,7 @@ export async function runHybridVerification(
           caption: deliverable.caption,
           transcript_or_notes: deliverable.transcript_or_notes,
           proof_image_base64: proofImageBase64,
+          proof_image_url: deliverable.proof_image_url,
         },
         campaign: {
           name: campaign.name,

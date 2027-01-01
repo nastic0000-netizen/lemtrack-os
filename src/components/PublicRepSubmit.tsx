@@ -637,6 +637,43 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
                   </div>
                 )}
 
+                {lookupResult.verdict !== 'VERIFIED' &&
+                  ((lookupResult.failed_deterministic_checks?.length ?? 0) > 0 ||
+                    (lookupResult.failed_ai_checklist?.length ?? 0) > 0) && (
+                    <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs">
+                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-rose-300">
+                        Why this was flagged / What to fix
+                      </span>
+                      <ul className="mt-2 space-y-2 text-rose-100">
+                        {(lookupResult.failed_deterministic_checks ?? []).map((chk, idx) => (
+                          <li key={`det-${idx}`} className="flex items-start gap-2">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                            <span>
+                              <strong className="text-white">{chk.rule}:</strong> {chk.detail}
+                            </span>
+                          </li>
+                        ))}
+                        {(lookupResult.failed_ai_checklist ?? []).map((item, idx) => {
+                          const label =
+                            item.criterion === 'brief_aligned'
+                              ? 'Brief & Message Alignment'
+                              : item.criterion === 'cta_present'
+                              ? 'Call-to-Action / Promo Cue'
+                              : 'Brand Safety';
+                          return (
+                            <li key={`ai-${idx}`} className="flex items-start gap-2">
+                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                              <span>
+                                <strong className="text-white">{label}:</strong>{' '}
+                                {item.evidence_quote}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
                 {lookupResult.verdict === 'VERIFIED' && (
                   <p className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-300">
                     This receipt is verified and locked. No further resubmission is needed.

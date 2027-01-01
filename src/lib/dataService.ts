@@ -396,6 +396,10 @@ export async function fetchSubmissionStatusByReceipt(
       post_url: deliverable.post_url ?? '',
       caption: deliverable.caption ?? '',
       notes: deliverable.transcript_or_notes ?? '',
+      failed_deterministic_checks: (result?.deterministic_checks ?? []).filter(
+        (c) => !c.passed
+      ),
+      failed_ai_checklist: (result?.ai_checklist ?? []).filter((c) => !c.passed),
     };
   }
 
