@@ -11,6 +11,7 @@ interface VerifyRequestBody {
     post_url: string;
     caption: string;
     transcript_or_notes: string;
+    submitted_handle?: string;
     proof_image_base64?: string;
     proof_image_url?: string;
   };
@@ -24,15 +25,44 @@ interface VerifyRequestBody {
 }
 
 interface AICheckItem {
-  criterion: 'brief_aligned' | 'cta_present' | 'brand_safe';
+  criterion: 'brief_aligned' | 'cta_present' | 'brand_safe' | 'proof_relevant';
   passed: boolean;
   evidence_quote: string;
+}
+
+interface LiveProofCheck {
+  is_live_screenshot: boolean;
+  proof_type: 'live_screenshot' | 'raw_flyer' | 'unclear';
+  evidence: string;
+}
+
+interface HandleVisibilityCheck {
+  status: 'matched' | 'unconfirmed' | 'mismatch';
+  visible_handle: string | null;
+  note: string;
+}
+
+interface ExtractedMetrics {
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+  raw_evidence: string | null;
+}
+
+interface VerificationMetadata {
+  live_proof_check: LiveProofCheck;
+  handle_visibility_check: HandleVisibilityCheck;
+  extracted_metrics: ExtractedMetrics;
+  confidence_score: number;
+  summary: string;
+  next_post_tip: string | null;
 }
 
 interface NormalizedAiResult {
   ai_checklist: AICheckItem[];
   sentiment: 'positive' | 'neutral' | 'negative';
   brand_safety_flag: boolean;
+  metadata: VerificationMetadata;
   modelUsed: string;
 }
 
@@ -60,15 +90,46 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
-function normalizeAiPayload(parsed: Record<string, unknown>): {
+function parseNullableCount(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+    return Math.round(val);
+  }
+  const str = String(val).trim().toLowerCase().replace(/,/g, '');
+  if (!str || str === 'null' || str === 'none' || str === 'n/a') return null;
+  const match = str.match(/^(\d+(?:\.\d+)?)\s*([km])?$/);
+  if (!match) return null;
+  const num = parseFloat(match[1]);
+  const suffix = match[2];
+  if (!Number.isFinite(num)) return null;
+  if (suffix === 'm') return Math.round(num * 1_000_000);
+  if (suffix === 'k') return Math.round(num * 1_000);
+  return Math.round(num);
+}
+
+function normalizeHandle(raw: string): string {
+  return raw.trim().replace(/^@+/, '').toLowerCase();
+}
+
+function normalizeAiPayload(
+  parsed: Record<string, unknown>,
+  submittedHandle?: string,
+  hasImage = false
+): {
   ai_checklist: AICheckItem[];
   sentiment: 'positive' | 'neutral' | 'negative';
   brand_safety_flag: boolean;
+  metadata: VerificationMetadata;
 } | null {
   const rawList = Array.isArray(parsed.ai_checklist) ? parsed.ai_checklist : null;
   if (!rawList || rawList.length < 3) return null;
 
-  const validCriteria = new Set(['brief_aligned', 'cta_present', 'brand_safe']);
+  const validCriteria = new Set([
+    'brief_aligned',
+    'cta_present',
+    'brand_safe',
+    'proof_relevant',
+  ]);
   const normalized: AICheckItem[] = [];
 
   for (const item of rawList) {
@@ -85,6 +146,17 @@ function normalizeAiPayload(parsed: Record<string, unknown>): {
 
   if (normalized.length < 3) return null;
 
+  // Ensure proof_relevant always exists so downstream hard-flag logic is deterministic
+  if (!normalized.some((c) => c.criterion === 'proof_relevant')) {
+    normalized.push({
+      criterion: 'proof_relevant',
+      passed: true,
+      evidence_quote: hasImage
+        ? 'Attached visual treated as relevant (no explicit relevance failure reported).'
+        : 'Text-only submission evaluated.',
+    });
+  }
+
   const rawSent = String(parsed.sentiment ?? 'neutral').toLowerCase();
   const sentiment: 'positive' | 'neutral' | 'negative' =
     rawSent === 'positive' || rawSent === 'negative' ? rawSent : 'neutral';
@@ -93,11 +165,129 @@ function normalizeAiPayload(parsed: Record<string, unknown>): {
     Boolean(parsed.brand_safety_flag) ||
     !normalized.find((c) => c.criterion === 'brand_safe')?.passed;
 
+  // live_proof_check
+  const rawLive =
+    parsed.live_proof_check && typeof parsed.live_proof_check === 'object'
+      ? (parsed.live_proof_check as Record<string, unknown>)
+      : {};
+  const rawProofType = String(rawLive.proof_type ?? '').toLowerCase();
+  const isLiveScreenshot = Boolean(rawLive.is_live_screenshot);
+  const proofType: LiveProofCheck['proof_type'] =
+    rawProofType === 'live_screenshot' ||
+    rawProofType === 'raw_flyer' ||
+    rawProofType === 'unclear'
+      ? (rawProofType as LiveProofCheck['proof_type'])
+      : isLiveScreenshot
+      ? 'live_screenshot'
+      : hasImage
+      ? 'unclear'
+      : 'unclear';
+  const liveProofCheck: LiveProofCheck = {
+    is_live_screenshot: proofType === 'live_screenshot' ? true : isLiveScreenshot,
+    proof_type: proofType,
+    evidence:
+      String(rawLive.evidence ?? '').trim().slice(0, 220) ||
+      (hasImage
+        ? 'Could not confirm live platform chrome from image.'
+        : 'No proof image attached.'),
+  };
+
+  // handle_visibility_check
+  const rawHandle =
+    parsed.handle_visibility_check && typeof parsed.handle_visibility_check === 'object'
+      ? (parsed.handle_visibility_check as Record<string, unknown>)
+      : {};
+  const visibleHandle =
+    typeof rawHandle.visible_handle === 'string' && rawHandle.visible_handle.trim()
+      ? rawHandle.visible_handle.trim().slice(0, 80)
+      : null;
+  let handleStatus: HandleVisibilityCheck['status'] = 'unconfirmed';
+  const rawStatus = String(rawHandle.status ?? '').toLowerCase();
+  if (rawStatus === 'matched' || rawStatus === 'mismatch' || rawStatus === 'unconfirmed') {
+    handleStatus = rawStatus;
+  }
+  if (visibleHandle && submittedHandle) {
+    handleStatus =
+      normalizeHandle(visibleHandle) === normalizeHandle(submittedHandle)
+        ? 'matched'
+        : 'mismatch';
+  }
+  const handleVisibilityCheck: HandleVisibilityCheck = {
+    status: handleStatus,
+    visible_handle: visibleHandle,
+    note:
+      String(rawHandle.note ?? '').trim().slice(0, 220) ||
+      (handleStatus === 'matched'
+        ? `Visible handle ${visibleHandle} matches submitter.`
+        : handleStatus === 'mismatch'
+        ? `Visible handle ${visibleHandle} differs from submitted handle ${submittedHandle ?? ''}.`
+        : 'No clear creator handle visible in proof image.'),
+  };
+
+  // extracted_metrics
+  const rawMetrics =
+    parsed.extracted_metrics && typeof parsed.extracted_metrics === 'object'
+      ? (parsed.extracted_metrics as Record<string, unknown>)
+      : {};
+  const extractedMetrics: ExtractedMetrics = {
+    views: parseNullableCount(rawMetrics.views),
+    likes: parseNullableCount(rawMetrics.likes),
+    comments: parseNullableCount(rawMetrics.comments),
+    raw_evidence:
+      typeof rawMetrics.raw_evidence === 'string' && rawMetrics.raw_evidence.trim()
+        ? rawMetrics.raw_evidence.trim().slice(0, 180)
+        : null,
+  };
+
+  // confidence_score
+  const rawConf = Number(parsed.confidence_score);
+  const confidenceScore = Number.isFinite(rawConf)
+    ? Math.max(0, Math.min(100, Math.round(rawConf)))
+    : hasImage
+    ? 72
+    : 60;
+
+  const summary =
+    String(parsed.summary ?? '').trim().slice(0, 240) ||
+    'Evaluated submission caption and attached proof against campaign guidelines.';
+
+  const rawTip = parsed.next_post_tip;
+  const nextPostTip =
+    typeof rawTip === 'string' && rawTip.trim() && rawTip.trim().toLowerCase() !== 'null'
+      ? rawTip.trim().slice(0, 260)
+      : null;
+
   return {
     ai_checklist: normalized,
     sentiment,
     brand_safety_flag: brandSafetyFlag,
+    metadata: {
+      live_proof_check: liveProofCheck,
+      handle_visibility_check: handleVisibilityCheck,
+      extracted_metrics: extractedMetrics,
+      confidence_score: confidenceScore,
+      summary,
+      next_post_tip: nextPostTip,
+    },
   };
+}
+
+function getChannelGuidance(channel: string): string {
+  switch (channel) {
+    case 'instagram_story':
+      return 'IG Story: Look for top progress bars, time-ago label (e.g. "2h"), reply bar, or view count ("seen by"). Promotional event flyers shared to Stories count as valid promo even without a literal verb CTA.';
+    case 'whatsapp_status':
+      return 'WhatsApp Status: Look for status progress segments, eye/view counter, timestamp, or reply bar. Flyer shares count as valid promo without a literal verb CTA.';
+    case 'instagram_reel':
+    case 'tiktok':
+      return 'Short-form video screenshot: Look for play/view counts, like/comment/share icons, creator handle, or caption overlay. Clickable UTM links are NOT required; bio/promo cues are fine.';
+    case 'x':
+      return 'X/Twitter post: Look for handle, timestamp, engagement counters (views/likes/reposts), and brief alignment.';
+    case 'campus_activation':
+      return 'Campus activation: Look for on-site event photo, booth/crowd/brand signage, or field proof.';
+    default:
+      return 'Social proof: Check for live platform UI chrome, creator handle, campaign relevance, and visible metrics.';
+  }
 }
 
 function buildCompliancePrompts(
@@ -105,30 +295,65 @@ function buildCompliancePrompts(
   campaignKeyMessage: string,
   campaignName: string,
   clientName: string,
+  channel: string,
+  submittedHandle: string,
   hasImage: boolean
 ) {
+  const channelGuide = getChannelGuidance(channel);
   const systemPrompt = [
-    'You are a pragmatic marketing compliance verifier.',
-    'Evaluate the caption AND any visible text/visuals on the uploaded flyer or screenshot together.',
-    'Return ONLY valid JSON with no markdown. Never invent quotes; quote exact snippets from the submission text or visible flyer/screenshot text.',
-    'Guidelines:',
-    '- brief_aligned: PASS if the caption or uploaded flyer/screenshot reasonably supports the campaign topic, event, or brand. Do NOT require literal keyword repetition of every sentence in the brief.',
-    '- cta_present: PASS for promotional event flyers, brand awareness shares, or IG Stories that clearly promote the event, date, venue, or brand — even without a literal verb like "Register" or "Click".',
+    'You are a pragmatic, creator-friendly marketing compliance verifier for LemTrack OS.',
+    'Evaluate the caption/notes AND any visible text, UI chrome, overlays, flyers, handles, and view/like/comment counts on the uploaded proof image together.',
+    'Return ONLY valid JSON with no markdown. Never invent quotes or numbers; return null for any metric not clearly visible.',
+    '',
+    `Channel Rubric (${channel}): ${channelGuide}`,
+    '',
+    'Checklist rules:',
+    '- brief_aligned: PASS if the caption OR uploaded flyer/screenshot reasonably supports the campaign topic, event, or brand. Do NOT require literal keyword repetition.',
+    '- cta_present: PASS for promotional event flyers, brand awareness shares, or IG Stories/WhatsApp Statuses that clearly promote the event, date, venue, or brand — even without a literal verb like "Register" or "Click".',
     '- brand_safe: PASS unless there is offensive, defamatory, illegal, scammy, or clearly off-brand content.',
+    '- proof_relevant: FAIL ONLY if the image is completely unrelated to the campaign/brand, blank, corrupted, or unreadable. Otherwise PASS.',
+    '',
+    'Multimodal checks:',
+    '- live_proof_check: Distinguish an actual live platform screenshot ("live_screenshot": shows story progress bar, timestamp, reply bar, platform UI chrome, or view count) vs. uploading a raw graphic/flyer file ("raw_flyer") vs. "unclear".',
+    '- handle_visibility_check: Check if any visible @handle/username matches the submitter handle. Set status to "matched", "mismatch", or "unconfirmed" (do NOT hard-fail if unconfirmed).',
+    '- extracted_metrics: OCR any clearly visible integer view/like/comment counts (expand 1.2K -> 1200). Use null when not visible.',
+    '- next_post_tip: Write 1 short, friendly coaching tip if there is a minor omission (e.g., missing CTA, missing secondary hashtag, raw flyer without view count, handle not visible). Otherwise null.',
   ].join('\n');
 
   const userPrompt = `Campaign: "${campaignName}" by "${clientName}"
 Key Message: "${campaignKeyMessage}"
+Channel: "${channel}"
+Submitted Handle: "${submittedHandle || 'unknown'}"
 Submission Text: """${textToAnalyze}"""
-Proof Image Attached: ${hasImage ? 'Yes — evaluate the caption AND any visible text/visuals on the uploaded flyer or screenshot together.' : 'No'}
+Proof Image Attached: ${hasImage ? 'Yes — inspect the image closely for flyer text, platform UI chrome, visible handles, and view/like/comment counts.' : 'No'}
 
 Return ONLY this JSON shape:
 {
   "ai_checklist": [
     { "criterion": "brief_aligned", "passed": boolean, "evidence_quote": "exact quote from caption or visible flyer/screenshot text" },
-    { "criterion": "cta_present", "passed": boolean, "evidence_quote": "exact quote or brief note of visible promo/event/date cue" },
-    { "criterion": "brand_safe", "passed": boolean, "evidence_quote": "exact quote or safety note" }
+    { "criterion": "cta_present", "passed": boolean, "evidence_quote": "exact quote or visible promo/event/date cue" },
+    { "criterion": "brand_safe", "passed": boolean, "evidence_quote": "exact quote or safety note" },
+    { "criterion": "proof_relevant", "passed": boolean, "evidence_quote": "brief visual relevance note" }
   ],
+  "live_proof_check": {
+    "is_live_screenshot": boolean,
+    "proof_type": "live_screenshot" | "raw_flyer" | "unclear",
+    "evidence": "brief note of UI chrome / story bar / timestamp / view count or why it looks like a raw flyer"
+  },
+  "handle_visibility_check": {
+    "status": "matched" | "unconfirmed" | "mismatch",
+    "visible_handle": "@handle or null",
+    "note": "brief note"
+  },
+  "extracted_metrics": {
+    "views": number | null,
+    "likes": number | null,
+    "comments": number | null,
+    "raw_evidence": "exact visible counter text or null"
+  },
+  "confidence_score": number,
+  "summary": "1 concise sentence summarizing what was verified",
+  "next_post_tip": "friendly 1-sentence coaching tip or null",
   "sentiment": "positive" | "neutral" | "negative",
   "brand_safety_flag": boolean
 }`;
@@ -154,6 +379,8 @@ async function runFreeModelRouter(
   campaignKeyMessage: string,
   campaignName: string,
   clientName: string,
+  channel: string,
+  submittedHandle: string,
   proofImageBase64?: string
 ): Promise<NormalizedAiResult | null> {
   const cleanBase = baseUrl.replace(/\/+$/, '');
@@ -163,6 +390,8 @@ async function runFreeModelRouter(
     campaignKeyMessage,
     campaignName,
     clientName,
+    channel,
+    submittedHandle,
     Boolean(proofImageBase64)
   );
 
@@ -188,7 +417,7 @@ async function runFreeModelRouter(
             { role: 'user', content: userContent },
           ],
           temperature: 0.1,
-          max_tokens: 450,
+          max_tokens: 900,
         }),
       });
 
@@ -204,7 +433,11 @@ async function runFreeModelRouter(
       const parsed = extractJsonObject(content);
       if (!parsed) continue;
 
-      const normalized = normalizeAiPayload(parsed);
+      const normalized = normalizeAiPayload(
+        parsed,
+        submittedHandle,
+        Boolean(proofImageBase64)
+      );
       if (!normalized) continue;
 
       return {
@@ -267,13 +500,17 @@ async function runOpenRouterCompliance(
   textToAnalyze: string,
   campaignKeyMessage: string,
   campaignName: string,
-  clientName: string
+  clientName: string,
+  channel: string,
+  submittedHandle: string
 ): Promise<NormalizedAiResult | null> {
   const { systemPrompt, userPrompt } = buildCompliancePrompts(
     textToAnalyze,
     campaignKeyMessage,
     campaignName,
     clientName,
+    channel,
+    submittedHandle,
     false
   );
 
@@ -294,7 +531,7 @@ async function runOpenRouterCompliance(
             { role: 'user', content: userPrompt },
           ],
           temperature: 0.1,
-          max_tokens: 450,
+          max_tokens: 900,
         }),
       });
 
@@ -309,7 +546,7 @@ async function runOpenRouterCompliance(
       const parsed = extractJsonObject(content);
       if (!parsed) continue;
 
-      const normalized = normalizeAiPayload(parsed);
+      const normalized = normalizeAiPayload(parsed, submittedHandle, false);
       if (!normalized) continue;
 
       return { ...normalized, modelUsed: model };
@@ -364,6 +601,8 @@ export default async function handler(req: any, res: any) {
     .filter(Boolean)
     .join('\n');
 
+  const submittedHandle = deliverable.submitted_handle?.trim() || '';
+
   // Tier 1: FreeModel 2-tier OpenAI-compatible router (fast vs deep, multimodal when proof image is present)
   if (freeModelKey) {
     const modelChain = buildFreeModelChain(mode);
@@ -376,6 +615,8 @@ export default async function handler(req: any, res: any) {
         campaign.key_message,
         campaign.name,
         campaign.client,
+        deliverable.channel,
+        submittedHandle,
         imageInput
       )) ??
       (imageInput
@@ -386,7 +627,9 @@ export default async function handler(req: any, res: any) {
             combinedText,
             campaign.key_message,
             campaign.name,
-            campaign.client
+            campaign.client,
+            deliverable.channel,
+            submittedHandle
           )
         : null);
 
@@ -401,6 +644,13 @@ export default async function handler(req: any, res: any) {
         ai_checklist: fmResult.ai_checklist,
         sentiment: fmResult.sentiment,
         brand_safety_flag: fmResult.brand_safety_flag,
+        live_proof_check: fmResult.metadata.live_proof_check,
+        handle_visibility_check: fmResult.metadata.handle_visibility_check,
+        extracted_metrics: fmResult.metadata.extracted_metrics,
+        confidence_score: fmResult.metadata.confidence_score,
+        summary: fmResult.metadata.summary,
+        next_post_tip: fmResult.metadata.next_post_tip,
+        metadata: fmResult.metadata,
       });
     }
   }
@@ -412,7 +662,9 @@ export default async function handler(req: any, res: any) {
       combinedText,
       campaign.key_message,
       campaign.name,
-      campaign.client
+      campaign.client,
+      deliverable.channel,
+      submittedHandle
     );
 
     if (aiResult) {
@@ -426,6 +678,13 @@ export default async function handler(req: any, res: any) {
         ai_checklist: aiResult.ai_checklist,
         sentiment: aiResult.sentiment,
         brand_safety_flag: aiResult.brand_safety_flag,
+        live_proof_check: aiResult.metadata.live_proof_check,
+        handle_visibility_check: aiResult.metadata.handle_visibility_check,
+        extracted_metrics: aiResult.metadata.extracted_metrics,
+        confidence_score: aiResult.metadata.confidence_score,
+        summary: aiResult.metadata.summary,
+        next_post_tip: aiResult.metadata.next_post_tip,
+        metadata: aiResult.metadata,
       });
     }
   }

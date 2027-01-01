@@ -3,10 +3,15 @@ import type {
   AuditLogEntry,
   Campaign,
   Deliverable,
+  ExtractedMetrics,
+  HandleVisibilityCheck,
+  LiveProofCheck,
   Sentiment,
+  VerificationMetadata,
   VerificationResult,
 } from '../types';
 import {
+  buildNextPostTip,
   computeDeterministicVerdict,
   runDeterministicChecks,
   runLocalAIFallback,
@@ -23,6 +28,13 @@ interface ApiVerifyResponse {
   ai_checklist?: AICheckItem[];
   sentiment?: Sentiment;
   brand_safety_flag?: boolean;
+  live_proof_check?: LiveProofCheck;
+  handle_visibility_check?: HandleVisibilityCheck;
+  extracted_metrics?: ExtractedMetrics;
+  confidence_score?: number;
+  summary?: string;
+  next_post_tip?: string | null;
+  metadata?: VerificationMetadata;
 }
 
 export async function runHybridVerification(
@@ -40,13 +52,14 @@ export async function runHybridVerification(
   let aiChecklist = localAI.ai_checklist;
   let sentiment = localAI.sentiment;
   let brandSafetyFlag = localAI.brand_safety_flag;
+  let metadata: VerificationMetadata = localAI.metadata;
   let engineSource: VerificationResult['engine_source'] = 'deterministic_local';
   let modelUsed = 'deterministic-local';
   let noteSuffix = 'Local deterministic fallback engine';
 
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), mode === 'deep' ? 12000 : 7500);
+    const timeout = setTimeout(() => controller.abort(), mode === 'deep' ? 15000 : 9500);
 
     const response = await fetch('/api/verify', {
       method: 'POST',
@@ -60,6 +73,7 @@ export async function runHybridVerification(
           post_url: deliverable.post_url,
           caption: deliverable.caption,
           transcript_or_notes: deliverable.transcript_or_notes,
+          submitted_handle: deliverable.submitted_handle,
           proof_image_base64: proofImageBase64,
           proof_image_url: deliverable.proof_image_url,
         },
@@ -81,6 +95,28 @@ export async function runHybridVerification(
         aiChecklist = data.ai_checklist;
         sentiment = data.sentiment ?? localAI.sentiment;
         brandSafetyFlag = Boolean(data.brand_safety_flag);
+        metadata = {
+          live_proof_check:
+            data.metadata?.live_proof_check ??
+            data.live_proof_check ??
+            localAI.metadata.live_proof_check,
+          handle_visibility_check:
+            data.metadata?.handle_visibility_check ??
+            data.handle_visibility_check ??
+            localAI.metadata.handle_visibility_check,
+          extracted_metrics:
+            data.metadata?.extracted_metrics ??
+            data.extracted_metrics ??
+            localAI.metadata.extracted_metrics,
+          confidence_score:
+            data.metadata?.confidence_score ??
+            data.confidence_score ??
+            localAI.metadata.confidence_score,
+          summary:
+            data.metadata?.summary ?? data.summary ?? localAI.metadata.summary,
+          next_post_tip:
+            data.metadata?.next_post_tip ?? data.next_post_tip ?? null,
+        };
         engineSource = data.engine_source ?? 'freemodel_hybrid';
         modelUsed = data.modelUsed ?? data.model_used ?? 'unknown-model';
         noteSuffix = `${mode === 'deep' ? 'Escalated' : 'Verified'} via ${modelUsed}`;
@@ -93,7 +129,12 @@ export async function runHybridVerification(
     noteSuffix = 'Offline / local sandbox — deterministic rule fallback used';
   }
 
-  const verdict = computeDeterministicVerdict(det, aiChecklist, brandSafetyFlag);
+  const verdict = computeDeterministicVerdict(det, aiChecklist, brandSafetyFlag, metadata);
+  const nextPostTip = buildNextPostTip(det, aiChecklist, verdict, metadata);
+  metadata = {
+    ...metadata,
+    next_post_tip: nextPostTip,
+  };
 
   const newEntry: AuditLogEntry = {
     id: `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
@@ -117,6 +158,7 @@ export async function runHybridVerification(
     model_used: modelUsed,
     routing_mode: mode,
     checked_at: new Date().toISOString(),
+    metadata,
     audit_log: [newEntry, ...existingAuditLog],
   };
 }

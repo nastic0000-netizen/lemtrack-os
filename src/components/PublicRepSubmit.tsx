@@ -136,6 +136,7 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
     id: string;
     verdict: Verdict;
     campaignName: string;
+    nextPostTip?: string | null;
   } | null>(null);
 
   // Receipt Status Lookup & Resubmission state
@@ -317,6 +318,7 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
           p_sentiment: result.sentiment,
           p_brand_safety_flag: result.brand_safety_flag,
           p_engine_source: result.engine_source,
+          p_metadata: result.metadata ?? {},
         });
         if (rpcErr) throw rpcErr;
       } else {
@@ -364,6 +366,7 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
         id: deliverableId,
         verdict: finalVerdict,
         campaignName: campaign.name,
+        nextPostTip: result.metadata?.next_post_tip ?? null,
       });
     } catch (err) {
       setError(
@@ -637,42 +640,143 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
                   </div>
                 )}
 
-                {lookupResult.verdict !== 'VERIFIED' &&
-                  ((lookupResult.failed_deterministic_checks?.length ?? 0) > 0 ||
-                    (lookupResult.failed_ai_checklist?.length ?? 0) > 0) && (
-                    <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs">
-                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-rose-300">
-                        Why this was flagged / What to fix
-                      </span>
-                      <ul className="mt-2 space-y-2 text-rose-100">
-                        {(lookupResult.failed_deterministic_checks ?? []).map((chk, idx) => (
-                          <li key={`det-${idx}`} className="flex items-start gap-2">
-                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                {lookupResult.metadata?.next_post_tip && (
+                  <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-3 text-xs text-sky-100">
+                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-sky-300">
+                      Next Post Tip
+                    </span>
+                    <p className="mt-1">{lookupResult.metadata.next_post_tip}</p>
+                  </div>
+                )}
+
+                {lookupResult.metadata?.summary && (
+                  <div className="rounded-lg border border-[#1F2D3A] bg-[#111A22] px-3 py-2 text-[11px] text-slate-300">
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
+                      {typeof lookupResult.metadata.confidence_score === 'number' && (
+                        <span className="rounded border border-slate-600/50 bg-slate-800/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
+                          Confidence: {lookupResult.metadata.confidence_score}%
+                        </span>
+                      )}
+                      {lookupResult.metadata.live_proof_check?.proof_type && (
+                        <span
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                            lookupResult.metadata.live_proof_check.proof_type === 'live_screenshot'
+                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                              : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                          }`}
+                        >
+                          {lookupResult.metadata.live_proof_check.proof_type === 'live_screenshot'
+                            ? 'Live Screenshot'
+                            : lookupResult.metadata.live_proof_check.proof_type === 'raw_flyer'
+                            ? 'Raw Flyer'
+                            : 'Proof Type Unclear'}
+                        </span>
+                      )}
+                      {lookupResult.metadata.handle_visibility_check?.status && (
+                        <span className="rounded border border-slate-600/50 bg-slate-800/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                          Handle: {lookupResult.metadata.handle_visibility_check.status}
+                        </span>
+                      )}
+                    </div>
+                    <p>{lookupResult.metadata.summary}</p>
+                  </div>
+                )}
+
+                {((lookupResult.failed_deterministic_checks?.length ?? 0) > 0 ||
+                  (lookupResult.failed_ai_checklist?.length ?? 0) > 0) && (
+                  <div
+                    className={`rounded-lg border p-3 text-xs ${
+                      lookupResult.verdict === 'MISSING_OR_FLAGGED'
+                        ? 'border-rose-500/30 bg-rose-500/10'
+                        : 'border-amber-500/30 bg-amber-500/10'
+                    }`}
+                  >
+                    <span
+                      className={`block text-[10px] font-semibold uppercase tracking-wider ${
+                        lookupResult.verdict === 'MISSING_OR_FLAGGED'
+                          ? 'text-rose-300'
+                          : 'text-amber-300'
+                      }`}
+                    >
+                      {lookupResult.verdict === 'MISSING_OR_FLAGGED'
+                        ? 'Why this was flagged / What to fix'
+                        : 'Notes / What to improve'}
+                    </span>
+                    <ul className="mt-2 space-y-2 text-slate-100">
+                      {(lookupResult.failed_deterministic_checks ?? []).map((chk, idx) => (
+                        <li key={`det-${idx}`} className="flex items-start gap-2">
+                          <AlertTriangle
+                            className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                              lookupResult.verdict === 'MISSING_OR_FLAGGED'
+                                ? 'text-rose-400'
+                                : 'text-amber-400'
+                            }`}
+                          />
+                          <span>
+                            <strong className="text-white">{chk.rule}:</strong> {chk.detail}
+                          </span>
+                        </li>
+                      ))}
+                      {(lookupResult.failed_ai_checklist ?? []).map((item, idx) => {
+                        const label =
+                          item.criterion === 'brief_aligned'
+                            ? 'Brief & Message Alignment'
+                            : item.criterion === 'cta_present'
+                            ? 'Call-to-Action / Promo Cue'
+                            : item.criterion === 'proof_relevant'
+                            ? 'Proof Image Relevance'
+                            : 'Brand Safety';
+                        return (
+                          <li key={`ai-${idx}`} className="flex items-start gap-2">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
                             <span>
-                              <strong className="text-white">{chk.rule}:</strong> {chk.detail}
+                              <strong className="text-white">{label}:</strong>{' '}
+                              {item.evidence_quote}
                             </span>
                           </li>
-                        ))}
-                        {(lookupResult.failed_ai_checklist ?? []).map((item, idx) => {
-                          const label =
-                            item.criterion === 'brief_aligned'
-                              ? 'Brief & Message Alignment'
-                              : item.criterion === 'cta_present'
-                              ? 'Call-to-Action / Promo Cue'
-                              : 'Brand Safety';
-                          return (
-                            <li key={`ai-${idx}`} className="flex items-start gap-2">
-                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-                              <span>
-                                <strong className="text-white">{label}:</strong>{' '}
-                                {item.evidence_quote}
-                              </span>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
-                  )}
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+
+                {((lookupResult.passed_deterministic_checks?.length ?? 0) > 0 ||
+                  (lookupResult.passed_ai_checklist?.length ?? 0) > 0) && (
+                  <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3 text-xs">
+                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                      Passed checks
+                    </span>
+                    <ul className="mt-2 space-y-1.5 text-emerald-100">
+                      {(lookupResult.passed_deterministic_checks ?? []).map((chk, idx) => (
+                        <li key={`pdet-${idx}`} className="flex items-start gap-2">
+                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                          <span>
+                            <strong className="text-white">{chk.rule}:</strong> {chk.detail}
+                          </span>
+                        </li>
+                      ))}
+                      {(lookupResult.passed_ai_checklist ?? []).map((item, idx) => {
+                        const label =
+                          item.criterion === 'brief_aligned'
+                            ? 'Brief & Message Alignment'
+                            : item.criterion === 'cta_present'
+                            ? 'Call-to-Action / Promo Cue'
+                            : item.criterion === 'proof_relevant'
+                            ? 'Proof Image Relevance'
+                            : 'Brand Safety';
+                        return (
+                          <li key={`pai-${idx}`} className="flex items-start gap-2">
+                            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                            <span>
+                              <strong className="text-white">{label}:</strong>{' '}
+                              {item.evidence_quote}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
 
                 {lookupResult.verdict === 'VERIFIED' && (
                   <p className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-300">
@@ -794,6 +898,15 @@ export const PublicRepSubmit: React.FC<PublicRepSubmitProps> = ({ campaignSlug }
                 <VerdictBadge verdict={receipt.verdict} />
               </div>
             </div>
+
+            {receipt.nextPostTip && (
+              <div className="mt-4 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3 text-left text-xs text-sky-100">
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-sky-300">
+                  Next Post Tip
+                </span>
+                <p className="mt-1">{receipt.nextPostTip}</p>
+              </div>
+            )}
 
             <p className="mt-4 text-xs text-slate-400">
               Screenshot this Receipt ID. Use the <strong className="text-slate-200">Check My Submission</strong> tab anytime to check approval status.

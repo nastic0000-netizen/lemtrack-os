@@ -232,6 +232,7 @@ export async function persistVerificationResultCloud(
     brand_safety_flag: result.brand_safety_flag,
     verdict: result.verdict,
     engine_source: result.engine_source,
+    metadata: result.metadata ?? {},
     checked_at: result.checked_at,
   });
   if (error) throw error;
@@ -400,6 +401,11 @@ export async function fetchSubmissionStatusByReceipt(
         (c) => !c.passed
       ),
       failed_ai_checklist: (result?.ai_checklist ?? []).filter((c) => !c.passed),
+      passed_deterministic_checks: (result?.deterministic_checks ?? []).filter(
+        (c) => c.passed
+      ),
+      passed_ai_checklist: (result?.ai_checklist ?? []).filter((c) => c.passed),
+      metadata: result?.metadata,
     };
   }
 

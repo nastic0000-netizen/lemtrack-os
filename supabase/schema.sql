@@ -81,8 +81,12 @@ create table if not exists public.verification_results (
   brand_safety_flag boolean not null default false,
   verdict text not null default 'NEEDS_REVIEW',
   engine_source text not null default 'deterministic_local',
+  metadata jsonb not null default '{}'::jsonb,
   checked_at timestamptz not null default now()
 );
+
+-- Safe idempotent upgrade for existing deployments (v2.1 -> v2.2)
+alter table public.verification_results add column if not exists metadata jsonb not null default '{}'::jsonb;
 
 create table if not exists public.audit_logs (
   id text primary key,
@@ -215,7 +219,8 @@ create or replace function public.submit_public_deliverable(
   p_ai_checklist jsonb,
   p_sentiment text,
   p_brand_safety_flag boolean,
-  p_engine_source text
+  p_engine_source text,
+  p_metadata jsonb default '{}'::jsonb
 )
 returns jsonb
 language plpgsql
@@ -285,7 +290,7 @@ begin
 
   insert into public.verification_results (
     deliverable_id, deterministic_checks, ai_checklist, sentiment,
-    brand_safety_flag, verdict, engine_source, checked_at
+    brand_safety_flag, verdict, engine_source, metadata, checked_at
   ) values (
     p_deliverable_id,
     coalesce(p_deterministic_checks, '[]'::jsonb),
@@ -294,6 +299,7 @@ begin
     coalesce(p_brand_safety_flag, false),
     coalesce(p_verdict, 'NEEDS_REVIEW'),
     coalesce(p_engine_source, 'deterministic_local'),
+    coalesce(p_metadata, '{}'::jsonb),
     v_now
   );
 
@@ -449,7 +455,24 @@ begin
         where coalesce((item->>'passed')::boolean, false) = false
       ),
       '[]'::jsonb
-    )
+    ),
+    'passed_deterministic_checks', coalesce(
+      (
+        select jsonb_agg(item)
+        from jsonb_array_elements(coalesce(vr.deterministic_checks, '[]'::jsonb)) as item
+        where coalesce((item->>'passed')::boolean, false) = true
+      ),
+      '[]'::jsonb
+    ),
+    'passed_ai_checklist', coalesce(
+      (
+        select jsonb_agg(item)
+        from jsonb_array_elements(coalesce(vr.ai_checklist, '[]'::jsonb)) as item
+        where coalesce((item->>'passed')::boolean, false) = true
+      ),
+      '[]'::jsonb
+    ),
+    'metadata', coalesce(vr.metadata, '{}'::jsonb)
   )
   into v_result
   from public.deliverables d
@@ -594,7 +617,7 @@ $$;
 grant execute on function public.get_public_campaign_by_slug(text) to anon, authenticated;
 grant execute on function public.check_proof_hash_exists(text) to anon, authenticated;
 grant execute on function public.submit_public_deliverable(
-  text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, jsonb, jsonb, text, boolean, text
+  text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, jsonb, jsonb, text, boolean, text, jsonb
 ) to anon, authenticated;
 grant execute on function public.get_public_share_bundle(text) to anon, authenticated;
 grant execute on function public.get_submission_status_by_receipt(text, text) to anon, authenticated;

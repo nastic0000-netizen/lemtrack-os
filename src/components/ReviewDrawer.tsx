@@ -74,10 +74,14 @@ interface ReviewDrawerProps {
   ) => Promise<void>;
 }
 
-const CRITERION_LABELS: Record<'brief_aligned' | 'cta_present' | 'brand_safe', string> = {
+const CRITERION_LABELS: Record<
+  'brief_aligned' | 'cta_present' | 'brand_safe' | 'proof_relevant',
+  string
+> = {
   brief_aligned: 'Brief & Message Alignment',
   cta_present: 'Call-to-Action / Promo Cue',
   brand_safe: 'Brand Safety Compliance',
+  proof_relevant: 'Proof Image Relevance',
 };
 
 export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({

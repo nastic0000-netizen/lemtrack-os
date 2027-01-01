@@ -20,7 +20,39 @@ export type Verdict = 'VERIFIED' | 'NEEDS_REVIEW' | 'MISSING_OR_FLAGGED';
 
 export type Sentiment = 'positive' | 'neutral' | 'negative';
 
-export type CriterionKey = 'brief_aligned' | 'cta_present' | 'brand_safe';
+export type CriterionKey =
+  | 'brief_aligned'
+  | 'cta_present'
+  | 'brand_safe'
+  | 'proof_relevant';
+
+export interface LiveProofCheck {
+  is_live_screenshot: boolean;
+  proof_type: 'live_screenshot' | 'raw_flyer' | 'unclear';
+  evidence: string;
+}
+
+export interface HandleVisibilityCheck {
+  status: 'matched' | 'unconfirmed' | 'mismatch';
+  visible_handle: string | null;
+  note: string;
+}
+
+export interface ExtractedMetrics {
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+  raw_evidence: string | null;
+}
+
+export interface VerificationMetadata {
+  live_proof_check?: LiveProofCheck;
+  handle_visibility_check?: HandleVisibilityCheck;
+  extracted_metrics?: ExtractedMetrics;
+  confidence_score?: number;
+  summary?: string;
+  next_post_tip?: string | null;
+}
 
 export interface ChannelRule {
   required_mentions: string[];
@@ -117,6 +149,7 @@ export interface VerificationResult {
   model_used?: string;
   routing_mode?: 'fast' | 'deep';
   checked_at: string;
+  metadata?: VerificationMetadata;
   audit_log: AuditLogEntry[];
 }
 
@@ -189,6 +222,9 @@ export interface ReceiptStatusResult {
   notes: string;
   failed_deterministic_checks?: DeterministicCheck[];
   failed_ai_checklist?: AICheckItem[];
+  passed_deterministic_checks?: DeterministicCheck[];
+  passed_ai_checklist?: AICheckItem[];
+  metadata?: VerificationMetadata;
 }
 
 export interface ResubmitDeliverableResult {

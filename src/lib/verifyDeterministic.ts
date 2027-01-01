@@ -6,6 +6,7 @@ import type {
   DeterministicCheck,
   Sentiment,
   Verdict,
+  VerificationMetadata,
 } from '../types';
 
 export interface DeterministicEvalOutput {
@@ -21,6 +22,7 @@ export interface LocalAIOutput {
   ai_checklist: AICheckItem[];
   sentiment: Sentiment;
   brand_safety_flag: boolean;
+  metadata: VerificationMetadata;
 }
 
 const UNSAFE_PATTERNS = [
@@ -203,11 +205,11 @@ export function runDeterministicChecks(
     checks.push({
       rule: 'Required @mentions',
       passed: missing.length === 0,
-      severity: 'mandatory',
+      severity: 'optional',
       detail:
         missing.length === 0
           ? `All required mentions found: ${rules.required_mentions.join(', ')}`
-          : `Missing mention(s): ${missing.join(', ')}`,
+          : `Soft note — missing mention(s): ${missing.join(', ')}`,
     });
   };
 
@@ -219,11 +221,11 @@ export function runDeterministicChecks(
     checks.push({
       rule: 'Required #hashtags',
       passed: missing.length === 0,
-      severity: 'mandatory',
+      severity: 'optional',
       detail:
         missing.length === 0
           ? `All required hashtags found: ${rules.required_hashtags.join(', ')}`
-          : `Missing hashtag(s): ${missing.join(', ')}`,
+          : `Soft note — missing hashtag(s): ${missing.join(', ')}`,
     });
   };
 
@@ -232,8 +234,8 @@ export function runDeterministicChecks(
       checks.push({
         rule: 'Submission deadline',
         passed: false,
-        severity: 'mandatory',
-        detail: 'No submission timestamp recorded (overdue / missing).',
+        severity: 'optional',
+        detail: 'No submission timestamp recorded (pending review).',
       });
       return;
     }
@@ -334,19 +336,19 @@ export function runDeterministicChecks(
         checks.push({
           rule: 'On-site check-in timestamp',
           passed: hasCheckIn,
-          severity: 'mandatory',
+          severity: 'optional',
           detail: hasCheckIn
             ? `Checked in at ${new Date(deliverable.check_in_at!).toLocaleString()}`
-            : 'Missing campus activation check-in timestamp',
+            : 'Missing campus activation check-in timestamp (needs agency review)',
         });
         const hasCode = Boolean(deliverable.campus_code && deliverable.campus_code.trim());
         checks.push({
           rule: 'Campus verification code',
           passed: hasCode,
-          severity: 'mandatory',
+          severity: 'optional',
           detail: hasCode
             ? `Campus code verified: ${deliverable.campus_code}`
-            : 'Missing campus activation code',
+            : 'Missing campus activation code (needs agency review)',
         });
         const hasNotes = deliverable.transcript_or_notes.trim().length >= 15;
         checks.push({
@@ -502,41 +504,153 @@ export function runLocalAIFallback(
       passed: brandSafe,
       evidence_quote: safeQuote,
     },
+    {
+      criterion: 'proof_relevant',
+      passed: true,
+      evidence_quote: hasProofVisual
+        ? 'Proof image/hash attached (awaiting vision model for deeper visual check).'
+        : 'Text-only submission evaluated locally.',
+    },
   ];
+
+  const metadata: VerificationMetadata = {
+    live_proof_check: {
+      is_live_screenshot: false,
+      proof_type: hasProofVisual ? 'unclear' : 'raw_flyer',
+      evidence: hasProofVisual
+        ? 'Local fallback cannot inspect image UI chrome — agency review may confirm live screenshot.'
+        : 'No proof screenshot attached.',
+    },
+    handle_visibility_check: {
+      status: 'unconfirmed',
+      visible_handle: null,
+      note: 'Local fallback cannot read creator handle inside image.',
+    },
+    extracted_metrics: {
+      views: null,
+      likes: null,
+      comments: null,
+      raw_evidence: null,
+    },
+    confidence_score: hasProofVisual ? 62 : 50,
+    summary: brandSafe
+      ? briefAligned
+        ? 'Caption/notes align with campaign topic; local fallback check completed.'
+        : 'Submission received; agency review recommended to confirm campaign alignment.'
+      : 'Flagged by brand-safety text rule.',
+    next_post_tip: null,
+  };
 
   return {
     ai_checklist,
     sentiment,
     brand_safety_flag: !brandSafe,
+    metadata,
   };
 }
 
 /**
- * Deterministic verdict mapping: NEVER lets the LLM arbitrarily decide status.
- * - Missing mandatory tag/proof, duplicate SHA-256/URL, or brand safety flag => MISSING_OR_FLAGGED
- * - Late submission or failed optional CTA => NEEDS_REVIEW
- * - All checks passed => VERIFIED
+ * Generates a friendly, non-blocking coaching tip for minor omissions
+ * without punishing creators.
+ */
+export function buildNextPostTip(
+  det: DeterministicEvalOutput,
+  aiChecklist: AICheckItem[],
+  verdict: Verdict,
+  metadata?: VerificationMetadata
+): string | null {
+  if (verdict === 'MISSING_OR_FLAGGED') return null;
+  if (metadata?.next_post_tip && metadata.next_post_tip.trim()) {
+    return metadata.next_post_tip.trim();
+  }
+
+  const tips: string[] = [];
+  if (metadata?.live_proof_check?.proof_type === 'raw_flyer') {
+    tips.push('uploading a live screenshot showing your view count/timestamp instead of the raw flyer');
+  }
+  const ctaFailed = aiChecklist.some((c) => c.criterion === 'cta_present' && !c.passed);
+  if (ctaFailed) {
+    tips.push('adding a short call-to-action (like "Tap link in bio" or event date)');
+  }
+  const missingTag = det.checks.find(
+    (c) =>
+      !c.passed &&
+      (c.rule === 'Required #hashtags' || c.rule === 'Required @mentions')
+  );
+  if (missingTag) {
+    tips.push('including all campaign @mentions and #hashtags');
+  }
+  const missingLink = det.checks.find(
+    (c) =>
+      !c.passed &&
+      (c.rule === 'Tracking link / CTA code' ||
+        c.rule === 'TikTok promo / bio code mention')
+  );
+  if (missingLink) {
+    tips.push('mentioning the tracking link or promo code');
+  }
+  if (metadata?.handle_visibility_check?.status === 'unconfirmed') {
+    tips.push('making sure your @handle is visible in the screenshot');
+  }
+
+  if (tips.length === 0) return null;
+  const prefix = verdict === 'VERIFIED' ? 'Approved!' : 'Received for review!';
+  return `${prefix} For your next post, try ${tips.slice(0, 2).join(' and ')}.`;
+}
+
+/**
+ * Flexible, channel-aware deterministic verdict mapping:
+ * - Hard flags (MISSING_OR_FLAGGED) ONLY for: duplicate SHA-256 hash, duplicate post URL,
+ *   brand-safety violation, unrelated/unreadable image (`proof_relevant === false`),
+ *   or missing proof image when `requires_screenshot` is true.
+ * - NEEDS_REVIEW for: raw flyer (no live screenshot), handle mismatch/unconfirmed in
+ *   AI vision mode, late submission, near-duplicate caption, missing campus check-in/code,
+ *   or weak brief alignment.
+ * - VERIFIED for clean live posts with minor omissions (missing CTA, link, or secondary tag/mention).
  */
 export function computeDeterministicVerdict(
   det: DeterministicEvalOutput,
   aiChecklist: AICheckItem[],
-  brandSafetyFlag: boolean
+  brandSafetyFlag: boolean,
+  metadata?: VerificationMetadata
 ): Verdict {
+  const proofRelevantItem = aiChecklist.find((c) => c.criterion === 'proof_relevant');
+  const proofIrrelevant = proofRelevantItem !== undefined && !proofRelevantItem.passed;
+
   if (
     det.mandatory_failed ||
     det.duplicate_hash_match !== null ||
     det.duplicate_url_match !== null ||
-    brandSafetyFlag
+    brandSafetyFlag ||
+    proofIrrelevant
   ) {
     return 'MISSING_OR_FLAGGED';
   }
 
-  const ctaItem = aiChecklist.find((c) => c.criterion === 'cta_present');
   const briefItem = aiChecklist.find((c) => c.criterion === 'brief_aligned');
-  const optionalAiFailed =
-    (ctaItem && !ctaItem.passed) || (briefItem && !briefItem.passed);
+  const needsReviewRule = det.checks.some(
+    (c) =>
+      !c.passed &&
+      (c.rule === 'Submission deadline' ||
+        c.rule === 'Caption originality check' ||
+        c.rule === 'On-site check-in timestamp' ||
+        c.rule === 'Campus verification code')
+  );
 
-  if (det.is_late || det.optional_failed || optionalAiFailed) {
+  const isRawFlyer = metadata?.live_proof_check?.proof_type === 'raw_flyer';
+  const handleStatus = metadata?.handle_visibility_check?.status;
+  const handleMismatchOrUnconfirmed =
+    handleStatus === 'mismatch' ||
+    (metadata?.live_proof_check?.is_live_screenshot === true &&
+      handleStatus === 'unconfirmed');
+
+  if (
+    det.is_late ||
+    needsReviewRule ||
+    (briefItem && !briefItem.passed) ||
+    isRawFlyer ||
+    handleMismatchOrUnconfirmed
+  ) {
     return 'NEEDS_REVIEW';
   }
 
