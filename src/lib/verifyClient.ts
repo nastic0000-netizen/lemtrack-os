@@ -46,19 +46,23 @@ interface ApiVerifyResponse {
   };
 }
 
+interface CallVerifyResult {
+  data?: ApiVerifyResponse;
+  errorReason?: string;
+}
+
 async function callVerifyApi(
   runMode: 'fast' | 'deep',
   deliverable: Deliverable,
   campaign: Campaign,
   proofImageBase64?: string
-): Promise<ApiVerifyResponse | null> {
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(
-      () => controller.abort(),
-      runMode === 'deep' ? 15000 : 9500
-    );
+): Promise<CallVerifyResult> {
+  const timeoutMs = runMode === 'deep' ? 60000 : 30000;
+  const timeoutSec = Math.round(timeoutMs / 1000);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
+  try {
     const response = await fetch('/api/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -85,11 +89,25 @@ async function callVerifyApi(
       }),
     });
 
+    if (!response.ok) {
+      return {
+        errorReason: `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''} from /api/verify`,
+      };
+    }
+
+    const data = (await response.json()) as ApiVerifyResponse;
+    return { data };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { errorReason: `timeout after ${timeoutSec}s (${runMode} pass)` };
+    }
+    if (err instanceof Error && err.name === 'AbortError') {
+      return { errorReason: `timeout after ${timeoutSec}s (${runMode} pass)` };
+    }
+    const msg = err instanceof Error && err.message ? err.message : 'unknown network failure';
+    return { errorReason: `network error: ${msg}` };
+  } finally {
     clearTimeout(timeout);
-    if (!response.ok) return null;
-    return (await response.json()) as ApiVerifyResponse;
-  } catch {
-    return null;
   }
 }
 
@@ -149,20 +167,25 @@ export async function runHybridVerification(
     det.duplicate_hash_match !== null ||
     det.duplicate_url_match !== null;
 
-  const firstPass = await callVerifyApi(mode, deliverable, campaign, proofImageBase64);
+  const firstCall = await callVerifyApi(mode, deliverable, campaign, proofImageBase64);
+  const firstPass = firstCall.data;
 
   if (firstPass) {
     let chosenPass = firstPass;
     let autoEscalated = false;
+    let deepEscalationNote = '';
 
     // Client-triggered smart escalation: keep /api/verify single-pass to avoid Vercel timeouts.
     // Escalate fast -> deep ONLY when no hard failure tripped and confidence < 75 or signals conflict.
     if (mode === 'fast' && needsSmartEscalation(firstPass, hasHardDetFailure)) {
-      const deepPass = await callVerifyApi('deep', deliverable, campaign, proofImageBase64);
+      const deepCall = await callVerifyApi('deep', deliverable, campaign, proofImageBase64);
+      const deepPass = deepCall.data;
       if (deepPass && !deepPass.fallback && deepPass.ai_checklist && deepPass.ai_checklist.length >= 3) {
         chosenPass = deepPass;
         autoEscalated = true;
         effectiveMode = 'deep';
+      } else if (deepCall.errorReason) {
+        deepEscalationNote = ` • deep escalation skipped: ${deepCall.errorReason}`;
       }
     }
 
@@ -227,13 +250,13 @@ export async function runHybridVerification(
         : effectiveMode === 'deep'
         ? 'Escalated'
         : 'Verified';
-      noteSuffix = `${verb} via ${modelUsed} (${imgTag})`;
+      noteSuffix = `${verb} via ${modelUsed} (${imgTag})${deepEscalationNote}`;
     } else if (chosenPass.reason) {
       modelUsed = chosenPass.modelUsed ?? chosenPass.model_used ?? 'deterministic-local';
       noteSuffix = chosenPass.reason;
     }
   } else {
-    noteSuffix = 'Offline / local sandbox — deterministic rule fallback used';
+    noteSuffix = `Deterministic fallback (${firstCall.errorReason ?? 'unknown error'})`;
   }
 
   const requiresScreenshot =

@@ -3,6 +3,10 @@
 // NVIDIA vision OCR + OpenRouter secondary fallback).
 // API keys are NEVER exposed to the frontend bundle.
 
+export const config = {
+  maxDuration: 60,
+};
+
 interface VerifyRequestBody {
   mode?: 'fast' | 'deep';
   deliverable?: {
@@ -455,20 +459,48 @@ First infer overall campaign intent and proof authenticity, then return ONLY thi
   return { systemPrompt, userPrompt };
 }
 
-function buildFreeModelChain(mode: 'fast' | 'deep'): string[] {
+interface ModelChainEntry {
+  model: string;
+  effort?: 'low' | 'medium' | 'high';
+}
+
+function buildFreeModelChain(mode: 'fast' | 'deep'): ModelChainEntry[] {
   const fastModel = process.env.FREEMODEL_MODEL_FAST?.trim() || 'gpt-6-luna';
-  const deepModel = process.env.FREEMODEL_MODEL_DEEP?.trim() || 'gpt-6.2-astra';
-  const fallback1 = process.env.FREEMODEL_MODEL_FALLBACK_1?.trim() || 'claude-haiku-5.5';
+  const deepModel = process.env.FREEMODEL_MODEL_DEEP?.trim() || 'claude-haiku-5.5';
   const fallback2 = process.env.FREEMODEL_MODEL_FALLBACK_2?.trim() || 'glm-5.3';
 
-  const primary = mode === 'deep' ? deepModel : fastModel;
-  return Array.from(new Set([primary, fallback1, fallback2].filter(Boolean)));
+  const fastEffort =
+    (process.env.FREEMODEL_EFFORT_FAST?.trim().toLowerCase() as ModelChainEntry['effort']) ||
+    'high';
+  const deepEffort =
+    (process.env.FREEMODEL_EFFORT_DEEP?.trim().toLowerCase() as ModelChainEntry['effort']) ||
+    'high';
+
+  const rawChain: ModelChainEntry[] =
+    mode === 'deep'
+      ? [
+          { model: deepModel, effort: deepEffort },
+          { model: fastModel, effort: fastEffort },
+          { model: fallback2 },
+        ]
+      : [
+          { model: fastModel, effort: fastEffort },
+          { model: deepModel, effort: deepEffort },
+          { model: fallback2 },
+        ];
+
+  const seen = new Set<string>();
+  return rawChain.filter((entry) => {
+    if (!entry.model || seen.has(entry.model)) return false;
+    seen.add(entry.model);
+    return true;
+  });
 }
 
 async function runFreeModelRouter(
   baseUrl: string,
   apiKey: string,
-  models: string[],
+  models: ModelChainEntry[],
   textToAnalyze: string,
   campaignKeyMessage: string,
   campaignName: string,
@@ -491,7 +523,7 @@ async function runFreeModelRouter(
     hasImageSent
   );
 
-  for (const model of models) {
+  for (const entry of models) {
     try {
       const userContent = proofImageBase64
         ? [
@@ -500,22 +532,38 @@ async function runFreeModelRouter(
           ]
         : userPrompt;
 
-      const resp = await fetch(endpoint, {
+      const basePayload: Record<string, unknown> = {
+        model: entry.model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userContent },
+        ],
+        temperature: 0.1,
+        max_tokens: 900,
+      };
+
+      let resp = await fetch(endpoint, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userContent },
-          ],
-          temperature: 0.1,
-          max_tokens: 900,
-        }),
+        body: JSON.stringify(
+          entry.effort ? { ...basePayload, effort: entry.effort } : basePayload
+        ),
       });
+
+      // Graceful retry without `effort` if the gateway rejects unknown parameter (HTTP 400)
+      if (!resp.ok && resp.status === 400 && entry.effort) {
+        resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(basePayload),
+        });
+      }
 
       if (!resp.ok) continue;
 
@@ -539,7 +587,7 @@ async function runFreeModelRouter(
 
       return {
         ...normalized,
-        modelUsed: data.model?.trim() || model,
+        modelUsed: data.model?.trim() || entry.model,
       };
     } catch {
       continue;
